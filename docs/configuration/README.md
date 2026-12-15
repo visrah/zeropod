@@ -159,6 +159,9 @@ things are different from a stateless app:
   exists`. Before a restore the shim removes SysV shared memory segments that
   no process is attached to from that namespace. Containers that share the
   namespace with a database should not keep unattached segments around.
+* MariaDB 10.6 and newer use `io_uring` for InnoDB and CRIU can't dump it
+  (`Unknown shit 600 (anon_inode:[io_uring])`, checkpoint failed). Start it
+  with `--innodb-use-native-aio=0`. MySQL 8.0 and its libaio did not need this.
 * A client connected over a unix socket from outside the container's processes
   makes the checkpoint fail (CRIU can't dump half of a unix connection).
 
@@ -194,6 +197,23 @@ In k3s v1.33 (runc, cgroup v1, 1.5M-row table, 128MB shared_buffers,
 including `psql` start-up, MySQL (500k rows, 256MB buffer pool) in 445 to 464 ms,
 and Redis (300k keys) in 149 to 174 ms. Scale-down took 0.11 s, 0.38 s and 0.25 s.
 All three scaled their pod requests to 1m / 1Ki while scaled down.
+
+Measured on k3s v1.33.13 (4 vCPU VM, cgroup v1, virtual disk, in-place scaling
+on), first query from a new client after scale-down, in ms. The baseline is the
+same client command against the running database, so it includes client
+start-up and authentication. Warm is the median of three wakes, cold is the
+first wake after `echo 3 > /proc/sys/vm/drop_caches`:
+
+| Database | Data | Baseline | Warm wake | Cold-cache wake | Scale-down |
+| --- | --- | --- | --- | --- | --- |
+| Valkey 8 | 300k keys, 60 MB | 5 | 194 | 590 | 252 ms |
+| memcached | 200k items, 100 MB | 25 | 187 | 307 | 253 ms |
+| PostgreSQL 16 | 1.5M rows | 101 | 314 | 344 | 285 ms |
+| MySQL 8.0 | 500k rows | 166 | 421 | 694 | 350 ms |
+| MariaDB 10.11 | 500k rows | 71 | 270 | 334 | 308 ms |
+
+A cold page cache can cost several hundred ms on top, because the snapshot is
+read from disk. Every wake preserved the data and writes made between wakes.
 
 Requests after the first one took 6 to 66 ms. A client connection that was open
 during the scale-down is broken (for example `Lost connection to MySQL server
