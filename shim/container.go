@@ -56,6 +56,9 @@ type Container struct {
 	dryRunScaledDown bool
 	dryRunSince      time.Time
 	dryRunPollTimer  *time.Timer
+	squeeze          squeezeState
+	// squeezeStop is set while a squeezed container is scaled down for real.
+	squeezeStop      atomic.Bool
 	skipStart        bool
 	netNS            ns.NetNS
 	scaleDownTimer   *time.Timer
@@ -404,6 +407,7 @@ func (c *Container) Stop(ctx context.Context) {
 	c.cancelInit()
 	c.CancelScaleDown()
 	c.cancelDryRunPoll()
+	c.cancelSqueeze()
 	status := c.Status()
 	status.Phase = v1.ContainerPhase_STOPPING
 	c.sendEvent(status)

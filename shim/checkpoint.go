@@ -26,6 +26,9 @@ func (c *Container) scaleDown(ctx context.Context) error {
 	if c.cfg.DryRun {
 		return c.dryRunScaleDown(ctx)
 	}
+	if c.cfg.Squeeze && !c.squeezeStop.Load() {
+		return c.squeezeScaleDown(ctx)
+	}
 
 	c.CheckpointRestore.Lock()
 	defer c.CheckpointRestore.Unlock()

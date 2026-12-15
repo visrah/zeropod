@@ -284,6 +284,8 @@ func (w *wrapper) Exec(ctx context.Context, r *taskAPI.ExecProcessRequest) (*emp
 
 	// no-op unless dry-run is active and currently simulating scaled down
 	zeropodContainer.DryRunExec(ctx)
+	// likewise, gives resources back to a squeezed container
+	zeropodContainer.SqueezeExec(ctx)
 
 	resp, err := w.service.Exec(ctx, r)
 	if err != nil {

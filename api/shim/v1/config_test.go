@@ -37,6 +37,30 @@ func TestNewConfig(t *testing.T) {
 				assert.Equal(t, 45*time.Second, cfg.StopTimeout)
 			},
 		},
+		"squeeze": {
+			annotations: map[string]string{
+				CRIContainerNameAnnotation:     "container1",
+				SqueezeAnnotationKey:           "true",
+				SqueezeCPUAnnotationKey:        "2000 100000",
+				SqueezeMemoryHighAnnotationKey: "67108864",
+				SqueezeStopAfterAnnotationKey:  "30m",
+			},
+			assertCfg: func(t *testing.T, cfg *Config) {
+				assert.True(t, cfg.Squeeze)
+				assert.Equal(t, "2000 100000", cfg.SqueezeCPU)
+				assert.Equal(t, int64(67108864), cfg.SqueezeMemoryHigh)
+				assert.Equal(t, 30*time.Minute, cfg.SqueezeStopAfter)
+			},
+		},
+		"squeeze defaults": {
+			annotations: map[string]string{CRIContainerNameAnnotation: "container1"},
+			assertCfg: func(t *testing.T, cfg *Config) {
+				assert.False(t, cfg.Squeeze)
+				assert.Equal(t, DefaultSqueezeCPU, cfg.SqueezeCPU)
+				assert.Zero(t, cfg.SqueezeMemoryHigh)
+				assert.Zero(t, cfg.SqueezeStopAfter)
+			},
+		},
 		"stop defaults": {
 			annotations: map[string]string{CRIContainerNameAnnotation: "container1"},
 			assertCfg: func(t *testing.T, cfg *Config) {
@@ -178,5 +202,16 @@ func TestParseSignal(t *testing.T) {
 	for _, in := range []string{"SIGKILL", "9", "nope", ""} {
 		_, err := ParseSignal(in)
 		assert.Error(t, err, in)
+	}
+}
+
+func TestNewConfigSqueezeInvalid(t *testing.T) {
+	for name, ann := range map[string]map[string]string{
+		"cpu":    {SqueezeCPUAnnotationKey: "fast"},
+		"memory": {SqueezeMemoryHighAnnotationKey: "64Mi"},
+		"bool":   {SqueezeAnnotationKey: "maybe"},
+	} {
+		_, err := NewConfig(context.Background(), &specs.Spec{Annotations: ann})
+		assert.Error(t, err, name)
 	}
 }

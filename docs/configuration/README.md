@@ -119,6 +119,48 @@ a complete restart instead of from memory images. If enabled, the process will
 be killed on scale-down and all state is lost. This might be useful for some
 use cases where the application is stateless and super fast to start up.
 
+### Squeeze
+
+```yaml
+zeropod.ctrox.dev/squeeze: "true"
+zeropod.ctrox.dev/squeeze-cpu: "1000 100000"
+zeropod.ctrox.dev/squeeze-memory-high: "67108864"
+zeropod.ctrox.dev/squeeze-stop-after: "30m"
+```
+
+Instead of checkpointing or stopping the process on scale-down, squeeze keeps it
+running and limits its cgroup. Nothing is restored on wake-up, so there is no
+cold start: when a new connection or `kubectl exec` is detected, the original
+limits are written back. This is meant for databases (PostgreSQL, MySQL,
+Valkey) where checkpointing is risky and a restart is slow.
+
+* `squeeze-cpu` is the `cpu.max` value while squeezed. The default `1000 100000`
+  is 1ms of CPU time per 100ms. The kernel does not accept less than 1ms.
+* `squeeze-memory-high` is the `memory.high` value in bytes. It is off by
+  default. Memory the process has allocated can only be reclaimed if the node
+  has swap, otherwise a low value just makes the process stall, so only set
+  it if you have tested it with your workload and node.
+* `squeeze-stop-after` scales the container down for real (checkpoint, or stop
+  if checkpointing is disabled, see [Stop Signal](#stop-signal-and-stop-timeout))
+  after it has been squeezed and idle for this long. By default it stays
+  squeezed.
+
+Requirements and limits:
+
+* cgroup v2 is required. On cgroup v1 the container is left untouched and a
+  warning is logged.
+* The limits are written by the shim directly, the cgroup is found through
+  `/proc/<pid>/cgroup`, so it works with both the systemd and cgroupfs driver.
+  A value that was changed by someone else while squeezed (for example by a
+  pod resize) is not overwritten when lifting.
+* Wake-up latency is the activity poll interval (25ms) plus the time the
+  application needs to get scheduled again. It has not been measured on real
+  workloads yet.
+* Pod requests are not lowered while squeezed, only the cgroup limits are.
+* The annotations have to be allowed by the containerd runtime config, so the
+  installer has to be rolled out again after upgrading.
+* Dry-run takes precedence over squeeze.
+
 ### Stop Signal and Stop Timeout
 
 ```yaml
