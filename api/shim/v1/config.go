@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"regexp"
 	"runtime"
 	"slices"
 	"strconv"
@@ -41,10 +40,6 @@ const (
 	StopSignalAnnotationKey          = "zeropod.ctrox.dev/stop-signal"
 	StopTimeoutAnnotationKey         = "zeropod.ctrox.dev/stop-timeout"
 	CPUActivityAnnotationKey         = "zeropod.ctrox.dev/cpu-activity-threshold"
-	SqueezeAnnotationKey             = "zeropod.ctrox.dev/squeeze"
-	SqueezeCPUAnnotationKey          = "zeropod.ctrox.dev/squeeze-cpu"
-	SqueezeMemoryHighAnnotationKey   = "zeropod.ctrox.dev/squeeze-memory-high"
-	SqueezeStopAfterAnnotationKey    = "zeropod.ctrox.dev/squeeze-stop-after"
 	CRIContainerNameAnnotation       = "io.kubernetes.cri.container-name"
 	CRIContainerTypeAnnotation       = "io.kubernetes.cri.container-type"
 	CRIPodNameAnnotation             = "io.kubernetes.cri.sandbox-name"
@@ -55,14 +50,11 @@ const (
 	defaultProxyTimeout      = time.Second * 5
 	defaultConnectTimeout    = time.Second * 5
 	defaultStopTimeout       = time.Second * 30
-	// DefaultSqueezeCPU is the cpu.max value used while squeezed: 1ms of CPU
-	// time per 100ms period. 1ms is the smallest quota the kernel accepts.
-	DefaultSqueezeCPU   = "1000 100000"
-	containersDelim     = ","
-	portsDelim          = containersDelim
-	mappingDelim        = ";"
-	mapDelim            = "="
-	defaultContainerdNS = "k8s.io"
+	containersDelim          = ","
+	portsDelim               = containersDelim
+	mappingDelim             = ";"
+	mapDelim                 = "="
+	defaultContainerdNS      = "k8s.io"
 	// DefaultProbeBufferSize should be able to fit kube-probe HTTP requests with
 	// reasonable path and header sizes but should still be small enough to not
 	// impact performance.
@@ -92,10 +84,6 @@ var ContainerdAnnotations = []string{
 	StopSignalAnnotationKey,
 	StopTimeoutAnnotationKey,
 	CPUActivityAnnotationKey,
-	SqueezeAnnotationKey,
-	SqueezeCPUAnnotationKey,
-	SqueezeMemoryHighAnnotationKey,
-	SqueezeStopAfterAnnotationKey,
 	"io.containerd.runc.v2.group",
 }
 
@@ -129,19 +117,7 @@ type AnnotationConfig struct {
 	// between two scale down checks above which the container counts as active
 	// and is not scaled down. Zero disables the check.
 	CPUActivityThreshold float64
-	// Squeeze keeps the process running on scale-down and only limits its
-	// cgroup. The limits are lifted again on the next connection or exec.
-	Squeeze bool
-	// SqueezeCPU is the cpu.max value to apply while squeezed.
-	SqueezeCPU string
-	// SqueezeMemoryHigh is the memory.high value in bytes to apply while
-	// squeezed. Zero leaves memory untouched.
-	SqueezeMemoryHigh int64
-	// SqueezeStopAfter is how long a squeezed container has to stay idle
-	// before it is scaled down for real (checkpoint or stop). Zero never
-	// scales down for real.
-	SqueezeStopAfter time.Duration
-	Spec             *specs.Spec
+	Spec                 *specs.Spec
 }
 
 type Config struct {
@@ -254,35 +230,6 @@ func NewConfig(ctx context.Context, spec *specs.Spec) (*Config, error) {
 		cpuThreshold, err = strconv.ParseFloat(v, 64)
 		if err != nil || cpuThreshold < 0 {
 			return nil, fmt.Errorf("invalid %s %q, expected percent of one CPU", CPUActivityAnnotationKey, v)
-		}
-	}
-
-	squeeze := false
-	if v := spec.Annotations[SqueezeAnnotationKey]; v != "" {
-		squeeze, err = strconv.ParseBool(v)
-		if err != nil {
-			return nil, err
-		}
-	}
-	squeezeCPU := DefaultSqueezeCPU
-	if v := spec.Annotations[SqueezeCPUAnnotationKey]; v != "" {
-		if !squeezeCPURegexp.MatchString(v) {
-			return nil, fmt.Errorf("invalid %s %q, expected \"<quota> <period>\" in microseconds", SqueezeCPUAnnotationKey, v)
-		}
-		squeezeCPU = v
-	}
-	var squeezeMemoryHigh int64
-	if v := spec.Annotations[SqueezeMemoryHighAnnotationKey]; v != "" {
-		squeezeMemoryHigh, err = strconv.ParseInt(v, 10, 64)
-		if err != nil || squeezeMemoryHigh < 0 {
-			return nil, fmt.Errorf("invalid %s %q, expected bytes", SqueezeMemoryHighAnnotationKey, v)
-		}
-	}
-	var squeezeStopAfter time.Duration
-	if v := spec.Annotations[SqueezeStopAfterAnnotationKey]; v != "" {
-		squeezeStopAfter, err = time.ParseDuration(v)
-		if err != nil {
-			return nil, err
 		}
 	}
 
@@ -424,10 +371,6 @@ func NewConfig(ctx context.Context, spec *specs.Spec) (*Config, error) {
 		StopSignal:            stopSignal,
 		StopTimeout:           stopTimeout,
 		CPUActivityThreshold:  cpuThreshold,
-		Squeeze:               squeeze,
-		SqueezeCPU:            squeezeCPU,
-		SqueezeMemoryHigh:     squeezeMemoryHigh,
-		SqueezeStopAfter:      squeezeStopAfter,
 		Spec:                  spec,
 	}
 	return cfg, nil
@@ -517,8 +460,6 @@ func (cfg *Config) Write(optPath string) error {
 	}
 	return nil
 }
-
-var squeezeCPURegexp = regexp.MustCompile(`^([0-9]+|max) [0-9]+$`)
 
 var stopSignals = map[string]syscall.Signal{
 	"SIGTERM": syscall.SIGTERM,

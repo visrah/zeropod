@@ -56,9 +56,6 @@ type Container struct {
 	dryRunScaledDown bool
 	dryRunSince      time.Time
 	dryRunPollTimer  *time.Timer
-	squeeze          squeezeState
-	// squeezeStop is set while a squeezed container is scaled down for real.
-	squeezeStop atomic.Bool
 	// checkpointFallback is set when checkpointing had to be disabled at
 	// runtime after a failure, so a config reload does not undo it.
 	checkpointFallback atomic.Bool
@@ -421,7 +418,6 @@ func (c *Container) Stop(ctx context.Context) {
 	c.cancelInit()
 	c.CancelScaleDown()
 	c.cancelDryRunPoll()
-	c.cancelSqueeze()
 	status := c.Status()
 	status.Phase = v1.ContainerPhase_STOPPING
 	c.sendEvent(status)
