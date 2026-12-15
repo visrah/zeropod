@@ -67,7 +67,7 @@ func (c *Container) Restore(ctx context.Context) (*runc.Container, process.Proce
 	cont, p, err := c.restore(ctx)
 	if err != nil && !c.cfg.DisableCheckpointing {
 		log.G(ctx).Errorf("restore failed, disabling checkpointing and retrying: %s", err)
-		c.cfg.DisableCheckpointing = true
+		c.disableCheckpointing()
 		cont, p, err = c.restore(ctx)
 	}
 	c.ReleaseLogFIFOs()

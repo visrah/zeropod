@@ -119,6 +119,58 @@ a complete restart instead of from memory images. If enabled, the process will
 be killed on scale-down and all state is lost. This might be useful for some
 use cases where the application is stateless and super fast to start up.
 
+### CPU Activity Threshold
+
+```yaml
+zeropod.ctrox.dev/cpu-activity-threshold: "2"
+```
+
+By default only incoming TCP traffic counts as activity. A process that is busy
+without any traffic (a database vacuuming or running a long query, a worker
+processing a queue) looks idle and gets checkpointed in the middle of its work.
+With this set, the average CPU usage of the container since the last check is
+compared to the threshold (percent of one CPU) and scale-down is delayed by
+another `scaledown-duration` while it is above. Disabled by default. Needs
+cgroup v2. If the usage can't be read, scale-down is not blocked.
+
+### Databases and caches
+
+PostgreSQL, MySQL and Valkey/Redis can be checkpointed with CRIU, but a few
+things are different from a stateless app:
+
+* Established client connections do not survive. They are closed on checkpoint
+  (`tcp-close`), so the first use of a pooled connection after wake-up fails
+  unless the client pool validates connections or retries.
+* Use `cpu-activity-threshold` so background work or a long query is not
+  frozen. Set `scaledown-duration` longer than your longest query.
+* If a checkpoint fails, zeropod falls back to killing the container for the
+  rest of its life. For a database that means crash recovery on the next
+  start, so set `stop-signal` (see [Stop Signal](#stop-signal-and-stop-timeout))
+  to make the fallback a clean shutdown.
+* Restore time grows with the memory the database has touched, for example
+  with the size of the buffer pool or `shared_buffers`. Keep them small for
+  databases that scale to zero.
+* The data directory has to be on a volume that nothing else writes to while the
+  container is scaled down. Open files are checked on restore and a changed
+  size fails the restore.
+* A client connected over a unix socket from outside the container's processes
+  makes the checkpoint fail (CRIU can't dump half of a unix connection).
+
+Measured with CRIU 4.2.1 and this repo's patches on a 6.18 kernel, checkpointing
+and restoring the database process directly (not through zeropod, containerd and
+runc), local disk, image still in the page cache, one idle client connected:
+
+| Database | Memory touched | Image | Checkpoint | Restore until ready |
+| --- | --- | --- | --- | --- |
+| Redis 7.0, 300k keys | 71 MB | 61 MB | 0.09 s | 0.08 s |
+| PostgreSQL 16, 2M rows | 78 MB | 50 MB | 0.12 s | 0.10 s |
+| PostgreSQL 16, 8M rows, 1GB shared_buffers warmed | 700 MB | 755 MB | 0.50 s | 0.45 s |
+| MySQL 8.0, 2M rows, 512MB buffer pool | 634 MB | 598 MB | 0.41 s | 0.32 s |
+
+All rows were intact after restore and writes worked. A normal start of the same
+MySQL data directory took 0.58s. These numbers do not include the activator,
+containerd or a cold page cache, so measure on your own nodes.
+
 ### Squeeze
 
 ```yaml

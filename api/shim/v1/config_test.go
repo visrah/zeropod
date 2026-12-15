@@ -52,6 +52,15 @@ func TestNewConfig(t *testing.T) {
 				assert.Equal(t, 30*time.Minute, cfg.SqueezeStopAfter)
 			},
 		},
+		"cpu activity threshold": {
+			annotations: map[string]string{
+				CRIContainerNameAnnotation: "container1",
+				CPUActivityAnnotationKey:   "2.5",
+			},
+			assertCfg: func(t *testing.T, cfg *Config) {
+				assert.InDelta(t, 2.5, cfg.CPUActivityThreshold, 0.0001)
+			},
+		},
 		"squeeze defaults": {
 			annotations: map[string]string{CRIContainerNameAnnotation: "container1"},
 			assertCfg: func(t *testing.T, cfg *Config) {

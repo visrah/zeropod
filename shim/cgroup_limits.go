@@ -134,3 +134,22 @@ func writeCgroupFile(dir, name, value string) error {
 	}
 	return nil
 }
+
+// cpuUsageUsec returns the total CPU time in microseconds used by the cgroup
+// of pid (usage_usec in cpu.stat).
+func (l cgroupLimiter) cpuUsageUsec(pid int) (uint64, error) {
+	dir, err := l.cgroupDir(pid)
+	if err != nil {
+		return 0, err
+	}
+	stat, err := readCgroupFile(dir, "cpu.stat")
+	if err != nil {
+		return 0, err
+	}
+	for _, line := range strings.Split(stat, "\n") {
+		if v, ok := strings.CutPrefix(line, "usage_usec "); ok {
+			return strconv.ParseUint(strings.TrimSpace(v), 10, 64)
+		}
+	}
+	return 0, errors.New("usage_usec not found in cpu.stat")
+}

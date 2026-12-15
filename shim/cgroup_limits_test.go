@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -76,4 +77,24 @@ func TestSqueezeRollsBackOnFailure(t *testing.T) {
 	_, err := l.squeeze(42, "1000 100000", 1<<20)
 	assert.Error(t, err)
 	assert.Equal(t, "max 100000", normalizeCgroupValue(read(t, dir, "cpu.max")))
+}
+
+func TestCPUUsageUsec(t *testing.T) {
+	l, dir := fakeCgroup(t, v2Line)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cpu.stat"),
+		[]byte("usage_usec 123456\nuser_usec 100000\nsystem_usec 23456\n"), 0o644))
+	got, err := l.cpuUsageUsec(42)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(123456), got)
+
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cpu.stat"), []byte("user_usec 1\n"), 0o644))
+	_, err = l.cpuUsageUsec(42)
+	assert.Error(t, err)
+}
+
+func TestCPUPercent(t *testing.T) {
+	// 1s of CPU in 10s is 10% of one CPU, 20s in 10s is two full CPUs
+	assert.InDelta(t, 10, cpuPercent(0, 1_000_000, 10*time.Second), 0.001)
+	assert.InDelta(t, 200, cpuPercent(5, 20_000_005, 10*time.Second), 0.001)
+	assert.Zero(t, cpuPercent(0, 100, 0))
 }

@@ -58,23 +58,27 @@ type Container struct {
 	dryRunPollTimer  *time.Timer
 	squeeze          squeezeState
 	// squeezeStop is set while a squeezed container is scaled down for real.
-	squeezeStop      atomic.Bool
-	skipStart        bool
-	netNS            ns.NetNS
-	scaleDownTimer   *time.Timer
-	initTimer        *time.Timer
-	initBackoff      time.Duration
-	evacDrainStarted atomic.Bool
-	drainTimer       *time.Timer
-	drainStartTime   time.Time
-	platform         stdio.Platform
-	preRestore       func() HandleStartedFunc
-	postRestore      func(*runc.Container, HandleStartedFunc)
-	events           chan *v1.ContainerStatus
-	evacuation       sync.Once
-	metrics          *v1.ContainerMetrics
-	runcVersion      string
-	lastConfigReload time.Time
+	squeezeStop atomic.Bool
+	// checkpointFallback is set when checkpointing had to be disabled at
+	// runtime after a failure, so a config reload does not undo it.
+	checkpointFallback atomic.Bool
+	cpuSample          cpuSample
+	skipStart          bool
+	netNS              ns.NetNS
+	scaleDownTimer     *time.Timer
+	initTimer          *time.Timer
+	initBackoff        time.Duration
+	evacDrainStarted   atomic.Bool
+	drainTimer         *time.Timer
+	drainStartTime     time.Time
+	platform           stdio.Platform
+	preRestore         func() HandleStartedFunc
+	postRestore        func(*runc.Container, HandleStartedFunc)
+	events             chan *v1.ContainerStatus
+	evacuation         sync.Once
+	metrics            *v1.ContainerMetrics
+	runcVersion        string
+	lastConfigReload   time.Time
 }
 
 func New(ctx context.Context, cfg *v1.Config, r *taskAPI.CreateTaskRequest, pt stdio.Platform, events chan *v1.ContainerStatus) (*Container, error) {
@@ -173,6 +177,9 @@ func (c *Container) reloadConfig(ctx context.Context) error {
 	if len(c.cfg.Ports) == 0 {
 		c.cfg.Ports = ports
 	}
+	if c.checkpointFallback.Load() {
+		c.disableCheckpointing()
+	}
 	if act, ok := c.activator.(*reuse.Activator); ok {
 		if err := act.Reload(c.activatorOpts(ctx)...); err != nil {
 			return err
@@ -239,6 +246,12 @@ func (c *Container) scaleDownCheck() {
 		}
 	}
 
+	if busy, pct := c.cpuBusy(); busy {
+		log.G(c.context).Infof("delaying scale down by %s, container used %.1f%% CPU", c.cfg.ScaleDownDuration, pct)
+		c.scaleDownTimer.Reset(c.cfg.ScaleDownDuration)
+		return
+	}
+
 	log.G(c.context).Info("scaling down after scale down duration is up")
 
 	if err := c.scaleDown(c.context); err != nil {
@@ -262,6 +275,7 @@ func (c *Container) setPhase(phase v1.ContainerPhase, duration time.Duration) {
 			c.metrics.LastRestore = timestamppb.Now()
 		}
 		c.scaledDown.Store(false)
+		c.sampleCPU()
 		c.metrics.Running = true
 	case v1.ContainerPhase_SCALED_DOWN:
 		if duration != 0 {
@@ -681,4 +695,11 @@ func (c *Container) clearMetrics() {
 	c.metrics.RestoreErrors = 0
 	c.metrics.DryRunScaleDowns = 0
 	c.metrics.DryRunRestores = 0
+}
+
+// disableCheckpointing turns checkpointing off after a failure. Unlike the
+// annotation it survives config reloads.
+func (c *Container) disableCheckpointing() {
+	c.checkpointFallback.Store(true)
+	c.cfg.DisableCheckpointing = true
 }

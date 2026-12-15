@@ -40,6 +40,7 @@ const (
 	DisableMigrateDataAnnotationKey  = "zeropod.ctrox.dev/disable-migrate-data"
 	StopSignalAnnotationKey          = "zeropod.ctrox.dev/stop-signal"
 	StopTimeoutAnnotationKey         = "zeropod.ctrox.dev/stop-timeout"
+	CPUActivityAnnotationKey         = "zeropod.ctrox.dev/cpu-activity-threshold"
 	SqueezeAnnotationKey             = "zeropod.ctrox.dev/squeeze"
 	SqueezeCPUAnnotationKey          = "zeropod.ctrox.dev/squeeze-cpu"
 	SqueezeMemoryHighAnnotationKey   = "zeropod.ctrox.dev/squeeze-memory-high"
@@ -90,6 +91,7 @@ var ContainerdAnnotations = []string{
 	DisableMigrateDataAnnotationKey,
 	StopSignalAnnotationKey,
 	StopTimeoutAnnotationKey,
+	CPUActivityAnnotationKey,
 	SqueezeAnnotationKey,
 	SqueezeCPUAnnotationKey,
 	SqueezeMemoryHighAnnotationKey,
@@ -123,6 +125,10 @@ type AnnotationConfig struct {
 	// StopTimeout is how long to wait for the process to exit after
 	// StopSignal before it is killed.
 	StopTimeout time.Duration
+	// CPUActivityThreshold is the average CPU usage (in percent of one CPU)
+	// between two scale down checks above which the container counts as active
+	// and is not scaled down. Zero disables the check.
+	CPUActivityThreshold float64
 	// Squeeze keeps the process running on scale-down and only limits its
 	// cgroup. The limits are lifted again on the next connection or exec.
 	Squeeze bool
@@ -240,6 +246,14 @@ func NewConfig(ctx context.Context, spec *specs.Spec) (*Config, error) {
 		stopTimeout, err = time.ParseDuration(v)
 		if err != nil {
 			return nil, err
+		}
+	}
+
+	var cpuThreshold float64
+	if v := spec.Annotations[CPUActivityAnnotationKey]; v != "" {
+		cpuThreshold, err = strconv.ParseFloat(v, 64)
+		if err != nil || cpuThreshold < 0 {
+			return nil, fmt.Errorf("invalid %s %q, expected percent of one CPU", CPUActivityAnnotationKey, v)
 		}
 	}
 
@@ -409,6 +423,7 @@ func NewConfig(ctx context.Context, spec *specs.Spec) (*Config, error) {
 		DisableMigrateData:    disableMigrateData,
 		StopSignal:            stopSignal,
 		StopTimeout:           stopTimeout,
+		CPUActivityThreshold:  cpuThreshold,
 		Squeeze:               squeeze,
 		SqueezeCPU:            squeezeCPU,
 		SqueezeMemoryHigh:     squeezeMemoryHigh,
