@@ -12,6 +12,8 @@ type cpuSample struct {
 	mu   sync.Mutex
 	usec uint64
 	at   time.Time
+	// warned is set once reading the usage failed, to log it only once.
+	warned bool
 }
 
 // sampleCPU records the current CPU usage as the start of the window the next
@@ -47,7 +49,10 @@ func (c *Container) cpuBusy() (bool, float64) {
 	defer c.cpuSample.mu.Unlock()
 	prevUsec, prevAt := c.cpuSample.usec, c.cpuSample.at
 	if err != nil {
-		log.G(c.context).WithError(err).Warn("unable to read CPU usage")
+		if !c.cpuSample.warned {
+			c.cpuSample.warned = true
+			log.G(c.context).WithError(err).Warn("unable to read CPU usage, cpu-activity-threshold has no effect (cgroup v2 is required)")
+		}
 		c.cpuSample.at = time.Time{}
 		return false, 0
 	}

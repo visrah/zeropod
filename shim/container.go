@@ -233,6 +233,9 @@ func (c *Container) scaleDownCheck() {
 			}
 
 			log.G(c.context).Infof("delaying scale down by %s", delay)
+			// start the CPU window now, so the busy period that kept the
+			// container awake does not count against the next check.
+			c.sampleCPU()
 			c.scaleDownTimer.Reset(delay)
 			// we reload the config here to ensure ignored addresses are up to
 			// date and potentially fix a scaledown issue.
@@ -253,7 +256,7 @@ func (c *Container) scaleDownCheck() {
 
 	if err := c.scaleDown(c.context); err != nil {
 		log.G(c.context).Errorf("scale down failed, disabling checkpointing: %s", err)
-		c.cfg.DisableCheckpointing = true
+		c.disableCheckpointing()
 		c.scaleDownTimer.Reset(c.cfg.ScaleDownDuration)
 	}
 }
