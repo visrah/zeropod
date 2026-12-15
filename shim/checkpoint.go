@@ -80,7 +80,7 @@ func (c *Container) prepareSnapshotDir() (string, string, error) {
 	if err := os.RemoveAll(snapshotDir); err != nil {
 		return "", "", fmt.Errorf("unable to prepare snapshot dir: %w", err)
 	}
-	if err := os.MkdirAll(snapshotDir, 0600); err != nil {
+	if err := os.MkdirAll(snapshotDir, 0o700); err != nil {
 		return "", "", err
 	}
 	return snapshotDir, nodev1.WorkDirPath(c.ID()), nil

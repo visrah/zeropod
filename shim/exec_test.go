@@ -41,7 +41,7 @@ func TestAddExecWaitsForCheckpoint(t *testing.T) {
 	c.CheckpointRestore.Lock()
 	go func() {
 		time.Sleep(50 * time.Millisecond)
-		c.scaledDown = true
+		c.scaledDown.Store(true)
 		c.CheckpointRestore.Unlock()
 	}()
 

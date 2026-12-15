@@ -50,7 +50,7 @@ type Container struct {
 	cgroup           any
 	logFIFOs         []*os.File
 	logFIFOsMu       sync.Mutex
-	scaledDown       bool
+	scaledDown       atomic.Bool
 	execs            map[string]struct{}
 	execsMu          sync.Mutex
 	dryRunScaledDown bool
@@ -258,13 +258,13 @@ func (c *Container) setPhase(phase v1.ContainerPhase, duration time.Duration) {
 		if duration != 0 {
 			c.metrics.LastRestore = timestamppb.Now()
 		}
-		c.scaledDown = false
+		c.scaledDown.Store(false)
 		c.metrics.Running = true
 	case v1.ContainerPhase_SCALED_DOWN:
 		if duration != 0 {
 			c.metrics.LastCheckpoint = timestamppb.Now()
 		}
-		c.scaledDown = true
+		c.scaledDown.Store(true)
 		c.metrics.Running = false
 		if err := c.updateCheckpointMemoryBytes(); err != nil {
 			log.G(c.context).WithError(err).Error("updating checkpoint memory metric")
@@ -353,7 +353,7 @@ func (c *Container) sendEvent(event *v1.ContainerStatus) {
 }
 
 func (c *Container) ScaledDown() bool {
-	return c.scaledDown
+	return c.scaledDown.Load()
 }
 
 // AddExec tracks an exec as in flight, which prevents scaling down until it
@@ -368,7 +368,7 @@ func (c *Container) AddExec(id string) bool {
 		c.execs = map[string]struct{}{}
 	}
 	c.execs[id] = struct{}{}
-	return c.scaledDown
+	return c.scaledDown.Load()
 }
 
 // RemoveExec stops tracking an exec and returns the number of execs still in
