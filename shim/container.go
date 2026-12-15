@@ -458,6 +458,26 @@ func (c *Container) deleteImage(ctx context.Context) {
 	}
 }
 
+// deleteImageAsync moves the image out of the way and deletes it in the
+// background. Removing hundreds of MB of page files takes a while and nothing
+// has to wait for it: after the rename the next checkpoint can use the path
+// right away. If the rename fails, it falls back to deleting in place.
+func (c *Container) deleteImageAsync(ctx context.Context) {
+	path := nodev1.ImagePath(c.ID())
+	trash := fmt.Sprintf("%s.del-%d", path, time.Now().UnixNano())
+	if err := os.Rename(path, trash); err != nil {
+		if !os.IsNotExist(err) {
+			c.deleteImage(ctx)
+		}
+		return
+	}
+	go func() {
+		if err := os.RemoveAll(trash); err != nil {
+			log.G(ctx).Warnf("unable to cleanup image path: %s", err)
+		}
+	}()
+}
+
 func (c *Container) Process() process.Process {
 	return c.process
 }

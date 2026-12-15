@@ -76,7 +76,7 @@ func (c *Container) Restore(ctx context.Context) (*runc.Container, process.Proce
 
 func (c *Container) restore(ctx context.Context) (*runc.Container, process.Process, error) {
 	// cleanup image regardless of success/failure
-	defer c.deleteImage(ctx)
+	defer c.deleteImageAsync(ctx)
 	beforeRestore := time.Now()
 
 	createReq := &task.CreateTaskRequest{
