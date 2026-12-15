@@ -19,6 +19,7 @@ import (
 )
 
 func main() {
+	zshim.FixPath()
 	if attachActivator() {
 		return
 	}
