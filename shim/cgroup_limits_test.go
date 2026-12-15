@@ -51,3 +51,26 @@ func TestCPUPercent(t *testing.T) {
 	assert.InDelta(t, 200, cpuPercent(5, 20_000_005, 10*time.Second), 0.001)
 	assert.Zero(t, cpuPercent(0, 100, 0))
 }
+
+func TestCPUUsageUsecV1(t *testing.T) {
+	root := t.TempDir()
+	l := cgroupLimiter{sysfs: filepath.Join(root, "sys"), proc: filepath.Join(root, "proc")}
+	require.NoError(t, os.MkdirAll(filepath.Join(l.proc, "42"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(l.proc, "42", "cgroup"),
+		[]byte("12:memory:/kubepods/x\n4:cpu,cpuacct:/kubepods/x/abc\n1:name=systemd:/\n"), 0o644))
+	dir := filepath.Join(l.sysfs, "cpu,cpuacct", "kubepods", "x", "abc")
+	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "cpuacct.usage"), []byte("2500000000\n"), 0o644))
+	got, err := l.cpuUsageUsec(42)
+	require.NoError(t, err)
+	assert.Equal(t, uint64(2500000), got)
+}
+
+func TestPrefetchSnapshot(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "pages-1.img"), make([]byte, 8192), 0o644))
+	require.NoError(t, os.Mkdir(filepath.Join(dir, "sub"), 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "sub", "core.img"), []byte("x"), 0o644))
+	assert.Equal(t, 2, prefetchSnapshot(dir))
+	assert.Equal(t, 0, prefetchSnapshot(filepath.Join(dir, "missing")))
+}

@@ -130,8 +130,8 @@ without any traffic (a database vacuuming or running a long query, a worker
 processing a queue) looks idle and gets checkpointed in the middle of its work.
 With this set, the average CPU usage of the container since the last check is
 compared to the threshold (percent of one CPU) and scale-down is delayed by
-another `scaledown-duration` while it is above. Disabled by default. Needs
-cgroup v2. If the usage can't be read, scale-down is not blocked.
+another `scaledown-duration` while it is above. Disabled by default. Works
+on cgroup v2 (`cpu.stat`) and v1 (`cpuacct.usage`). If the usage can't be read, scale-down is not blocked.
 
 ### Databases and caches
 

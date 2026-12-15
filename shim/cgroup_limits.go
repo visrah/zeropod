@@ -57,6 +57,9 @@ func readCgroupFile(dir, name string) (string, error) {
 // of pid (usage_usec in cpu.stat).
 func (l cgroupLimiter) cpuUsageUsec(pid int) (uint64, error) {
 	dir, err := l.cgroupDir(pid)
+	if errors.Is(err, errNotCgroupV2) {
+		return l.cpuUsageUsecV1(pid)
+	}
 	if err != nil {
 		return 0, err
 	}
@@ -70,4 +73,46 @@ func (l cgroupLimiter) cpuUsageUsec(pid int) (uint64, error) {
 		}
 	}
 	return 0, errors.New("usage_usec not found in cpu.stat")
+}
+
+// cpuUsageUsecV1 reads cpuacct.usage (nanoseconds) of the cpuacct cgroup of
+// pid on a cgroup v1 node.
+func (l cgroupLimiter) cpuUsageUsecV1(pid int) (uint64, error) {
+	f, err := os.Open(filepath.Join(l.proc, strconv.Itoa(pid), "cgroup"))
+	if err != nil {
+		return 0, err
+	}
+	//nolint:errcheck
+	defer f.Close()
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		// format: <id>:<comma separated controllers>:<path>
+		parts := strings.SplitN(sc.Text(), ":", 3)
+		if len(parts) != 3 {
+			continue
+		}
+		for _, ctrl := range strings.Split(parts[1], ",") {
+			if ctrl != "cpuacct" {
+				continue
+			}
+			dir := filepath.Join(l.sysfs, parts[1], filepath.Clean("/"+parts[2]))
+			if _, err := os.Stat(dir); err != nil {
+				// some distributions only mount it as /sys/fs/cgroup/cpuacct
+				dir = filepath.Join(l.sysfs, "cpuacct", filepath.Clean("/"+parts[2]))
+			}
+			v, err := readCgroupFile(dir, "cpuacct.usage")
+			if err != nil {
+				return 0, err
+			}
+			ns, err := strconv.ParseUint(v, 10, 64)
+			if err != nil {
+				return 0, err
+			}
+			return ns / 1000, nil
+		}
+	}
+	if err := sc.Err(); err != nil {
+		return 0, err
+	}
+	return 0, errors.New("no cgroup v2 or cpuacct cgroup found")
 }

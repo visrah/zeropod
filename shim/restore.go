@@ -51,6 +51,9 @@ func (c *Container) Restore(ctx context.Context) (*runc.Container, process.Proce
 	if !c.ScaledDown() {
 		return nil, nil, ErrAlreadyRestored
 	}
+	if !c.cfg.DisableCheckpointing {
+		prefetchSnapshot(nodev1.SnapshotPath(c.ID()))
+	}
 	resp, err := c.restoreCapacityRequest(ctx)
 	if err != nil {
 		// log the error but continue with restoring
