@@ -145,7 +145,7 @@ Suggested settings, to be verified for your versions and data sizes:
 | --- | --- |
 | PostgreSQL | `stop-signal: SIGINT` (fast shutdown; SIGTERM waits for clients to disconnect) |
 | MySQL / MariaDB | `stop-signal: SIGTERM` |
-| Valkey / Redis | `stop-signal: SIGTERM`, and set `shutdown-on-sigterm save` (or use AOF) so the dataset is written |
+| Valkey / Redis | `stop-signal: SIGTERM`. This runs the normal SHUTDOWN, which only writes the dataset if a save point or AOF is configured, so make sure one is |
 
 Combine with `disable-checkpointing: "true"` and a `scaledown-duration` longer
 than the longest background job, since idle detection only sees inbound TCP
