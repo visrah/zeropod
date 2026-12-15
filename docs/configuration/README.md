@@ -212,6 +212,14 @@ first wake after `echo 3 > /proc/sys/vm/drop_caches`:
 | MySQL 8.0 | 500k rows | 166 | 421 | 694 | 350 ms |
 | MariaDB 10.11 | 500k rows | 71 | 270 | 334 | 308 ms |
 
+The same test on k3s v1.36.7 (cgroup v1 allowed for the kubelet with
+`failCgroupV1: false`, since the sandbox has no cgroup v2; in-place resize
+worked) gave warm wakes of 171 to 204 ms (Valkey), 182 to 205 (memcached),
+287 to 324 (MariaDB), 244 to 279 (PostgreSQL) and 362 to 458 (MySQL), and cold
+wakes of 747, 355, 332, 464 and 806 ms. A single cold sample is noisy: a
+prefetch of the snapshot files was tried and made no consistent difference over
+six cold wakes per engine, so it was not kept.
+
 A cold page cache can cost several hundred ms on top, because the snapshot is
 read from disk. Every wake preserved the data and writes made between wakes.
 

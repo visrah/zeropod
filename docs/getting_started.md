@@ -49,13 +49,11 @@ kubectl apply -k https://github.com/laravel/zeropod/config/rke2
 
 > **k3s and `tar`:** k3s puts its bundled busybox (including a busybox `tar`) at
 > the front of the `PATH` of the processes it starts, and CRIU shells out to
-> `tar` to dump tmpfs mounts. On k3s v1.33.13 one checkpoint failed with
-> `Can't dump tmpfs content` and the CRIU log showed busybox's `tar` usage text;
-> the same pod checkpointed fine on later attempts, so the exact trigger is not
-> established. After the busybox `tar` was moved out of
-> `/var/lib/rancher/k3s/data/<hash>/bin` no checkpoint failed in the test
-> (a few dozen wake cycles). If you see this error, check which `tar` the
-> shim resolves.
+> `tar` to dump tmpfs mounts. With the busybox `tar` the checkpoint failed with
+> `Can't dump tmpfs content` on k3s v1.33 and v1.36. The shim now moves PATH
+> directories whose `tar` is a link to busybox to the end of its own PATH, so the
+> system `tar` is used. Nothing has to be changed on the node, but GNU `tar` has
+> to be installed.
 
 By default, zeropod will only be installed on nodes with the label
 `zeropod.ctrox.dev/node=true`. So after applying the manifest, label your
