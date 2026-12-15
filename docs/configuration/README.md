@@ -171,6 +171,27 @@ All rows were intact after restore and writes worked. A normal start of the same
 MySQL data directory took 0.58s. These numbers do not include the activator,
 containerd or a cold page cache, so measure on your own nodes.
 
+The same databases were also run through the zeropod shim (containerd, runc,
+this repo's CRIU, legacy activator, scale-down after 5 to 6s idle, data on a
+bind mounted directory, clients connecting over a veth like a pod network, so
+no Kubernetes). The time is what a client sees for its first request after the
+scale-down, including the connection hand-over:
+
+| Database | Checkpoint | Restore | First request |
+| --- | --- | --- | --- |
+| Redis 7.0, 300k keys | 0.25 s | 0.14 s | 0.15 s |
+| PostgreSQL 16, 2M rows | 0.28 s | 0.16 s | 0.23 s |
+| MySQL 8.0, 1M rows, 256MB buffer pool | 0.42 s | 0.26 s | 0.32 s |
+
+Requests after the first one took 6 to 66 ms. A client connection that was open
+during the scale-down is broken (for example `Lost connection to MySQL server
+during query`), a new connection wakes the database again. Without
+checkpointing and without `stop-signal`, PostgreSQL logged `not properly shut
+down; automatic recovery in progress` on every wake and the first client got
+`the database system is starting up`; with `stop-signal: SIGINT` it shut down
+cleanly and the first query worked. This was a single small host with cgroup v1,
+local disk and a warm page cache.
+
 ### Squeeze
 
 ```yaml

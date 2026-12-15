@@ -81,7 +81,12 @@ func getListenersOfPID(ctx context.Context, pid int, closeFD bool, ignoredInodes
 	}
 	netTCP6, err := fs.NetTCP6()
 	if err != nil {
-		return nil, err
+		// the file is missing if ipv6 is disabled, that just means there
+		// are no ipv6 sockets.
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		netTCP6 = nil
 	}
 
 	listeners := Listeners{}

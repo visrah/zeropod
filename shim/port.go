@@ -1,6 +1,7 @@
 package shim
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -79,7 +80,12 @@ func listeningPorts(pid int) ([]uint16, error) {
 
 	tcp6, err := fs.NetTCP6()
 	if err != nil {
-		return nil, err
+		// the file is missing if ipv6 is disabled, that just means there
+		// are no ipv6 sockets.
+		if !errors.Is(err, os.ErrNotExist) {
+			return nil, err
+		}
+		tcp6 = nil
 	}
 
 	inos, err := inodes(pid)
