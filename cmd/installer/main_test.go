@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/containerd/containerd/v2/cmd/containerd/server/config"
@@ -228,9 +229,51 @@ func setupTestConfig(t *testing.T, tc testConfig) string {
 
 	if tc.preCreateZeropodConfig {
 		if !tc.containerdv1 {
-			require.NoError(t, writeZeropodRuntimeConfig(configFile.Name(), tc.expectedOptPath, tc.expectedOptPath == "", 2))
+			require.NoError(t, writeZeropodRuntimeConfig(configFile.Name(), tc.expectedOptPath, tc.expectedOptPath == "", 2, true))
 		}
 		require.NoError(t, backupContainerdConfig(configFile.Name()))
 	}
 	return configFile.Name()
+}
+
+func TestRuncSystemdCgroup(t *testing.T) {
+	load := func(t *testing.T, cfg string) map[string]any {
+		t.Helper()
+		f := filepath.Join(t.TempDir(), "config.toml")
+		require.NoError(t, os.WriteFile(f, []byte(cfg), 0644))
+		conf := &config.Config{}
+		require.NoError(t, config.LoadConfig(context.Background(), f, conf))
+		return conf.Plugins
+	}
+	for name, tc := range map[string]struct {
+		cfg  string
+		want bool
+	}{
+		"v3 systemd": {`version = 3
+[plugins."io.containerd.cri.v1.runtime".containerd.runtimes.runc.options]
+  SystemdCgroup = true
+`, true},
+		"v3 cgroupfs": {`version = 3
+[plugins."io.containerd.cri.v1.runtime".containerd.runtimes.runc.options]
+  SystemdCgroup = false
+`, false},
+		"v2 cgroupfs": {`version = 2
+[plugins."io.containerd.grpc.v1.cri".containerd.runtimes.runc.options]
+  SystemdCgroup = false
+`, false},
+		"not set": {"version = 3\n", true},
+	} {
+		t.Run(name, func(t *testing.T) {
+			assert.Equal(t, tc.want, runcSystemdCgroup(load(t, tc.cfg)))
+		})
+	}
+}
+
+func TestWriteZeropodRuntimeConfigCgroupfs(t *testing.T) {
+	f := filepath.Join(t.TempDir(), "config.toml")
+	require.NoError(t, writeZeropodRuntimeConfig(f, "/opt/zeropod", true, 3, false))
+	b, err := os.ReadFile(zeropodRuntimeConfigPath(f))
+	require.NoError(t, err)
+	assert.Contains(t, string(b), "SystemdCgroup = false")
+	assert.NotContains(t, string(b), "SystemdCgroup = true")
 }

@@ -387,7 +387,7 @@ func configureContainerdv2(ctx context.Context, runtime containerRuntime, contai
 		optPath = containerdOptPath
 	}
 
-	if err := writeZeropodRuntimeConfig(containerdConfig, optPath, existingOpt, conf.Version); err != nil {
+	if err := writeZeropodRuntimeConfig(containerdConfig, optPath, existingOpt, conf.Version, runcSystemdCgroup(conf.Plugins)); err != nil {
 		return false, err
 	}
 
@@ -538,7 +538,7 @@ func backupContainerdConfig(containerdConfig string) error {
 	return copyConfig(containerdConfig, containerdConfig+configBackupSuffix)
 }
 
-func writeZeropodRuntimeConfig(containerdConfig, optPath string, existingOpt bool, version int) error {
+func writeZeropodRuntimeConfig(containerdConfig, optPath string, existingOpt bool, version int, systemdCgroup bool) error {
 	zeropodRuntimeConfig := fmt.Sprintf("%s\n%s", configVersion2, runtimeConfig)
 	if version == 3 {
 		zeropodRuntimeConfig = runtimeConfigV3
@@ -549,6 +549,9 @@ func writeZeropodRuntimeConfig(containerdConfig, optPath string, existingOpt boo
 		strings.TrimSuffix(optPath, "/"),
 		annotationsToml(),
 	)
+	if !systemdCgroup {
+		zeropodRuntimeConfig = strings.ReplaceAll(zeropodRuntimeConfig, "SystemdCgroup = true", "SystemdCgroup = false")
+	}
 	if !existingOpt {
 		zeropodRuntimeConfig = zeropodRuntimeConfig + fmt.Sprintf(optPlugin, optPath)
 	}
@@ -756,4 +759,36 @@ func linkTar(opt string) error {
 		return err
 	}
 	return nil
+}
+
+// runcSystemdCgroup returns whether the node's own runc runtime uses the
+// systemd cgroup driver, so zeropod can use the same. A mismatch with the
+// kubelet's driver puts the containers into the wrong cgroups. k3s for example
+// only uses systemd if it is started by systemd, so we can't assume it.
+// Defaults to true if the setting can't be found.
+func runcSystemdCgroup(plugins map[string]any) bool {
+	for _, plugin := range []string{"io.containerd.cri.v1.runtime", "io.containerd.grpc.v1.cri"} {
+		v, ok := lookupKeys(plugins, plugin, "containerd", "runtimes", "runc", "options", "SystemdCgroup")
+		if !ok {
+			continue
+		}
+		if b, ok := v.(bool); ok {
+			return b
+		}
+	}
+	return true
+}
+
+func lookupKeys(m map[string]any, keys ...string) (any, bool) {
+	var cur any = m
+	for _, k := range keys {
+		next, ok := cur.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		if cur, ok = next[k]; !ok {
+			return nil, false
+		}
+	}
+	return cur, true
 }
