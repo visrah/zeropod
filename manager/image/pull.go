@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"time"
 
-	nodev1 "github.com/laravel/zeropod/api/node/v1"
+	imagev1 "github.com/laravel/zeropod/api/image/v1"
 	"github.com/mholt/archives"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -44,7 +44,7 @@ func (c *Client) Pull(ctx context.Context, addr, imageID, dst string) (PullStats
 
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	cl, err := nodev1.NewImageServiceClient(conn).PullImage(ctx, &nodev1.PullImageRequest{ImageId: imageID})
+	cl, err := imagev1.NewImageServiceClient(conn).PullImage(ctx, &imagev1.PullImageRequest{ImageId: imageID})
 	if err != nil {
 		return stats, err
 	}

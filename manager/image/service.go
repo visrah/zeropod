@@ -13,6 +13,7 @@ import (
 	"regexp"
 
 	"github.com/klauspost/compress/zstd"
+	imagev1 "github.com/laravel/zeropod/api/image/v1"
 	nodev1 "github.com/laravel/zeropod/api/node/v1"
 	"github.com/mholt/archives"
 	"google.golang.org/grpc"
@@ -23,7 +24,7 @@ var imageIDRegexp = regexp.MustCompile("^[A-Fa-f0-9]{64}$")
 
 // ImageService serves checkpoint images over gRPC.
 type ImageService struct {
-	nodev1.UnimplementedImageServiceServer
+	imagev1.UnimplementedImageServiceServer
 	log      *slog.Logger
 	grpc     *grpc.Server
 	listener net.Listener
@@ -40,7 +41,7 @@ func NewImageService(log *slog.Logger, tlsConfig *tls.Config, nodeName, addr str
 		grpc:     grpc.NewServer(grpc.Creds(credentials.NewTLS(tlsConfig))),
 		listener: listener,
 	}
-	nodev1.RegisterImageServiceServer(is.grpc, is)
+	imagev1.RegisterImageServiceServer(is.grpc, is)
 
 	is.log.Info("new image server")
 	return is, nil
@@ -67,7 +68,7 @@ func (is *ImageService) Start(ctx context.Context) {
 }
 
 // PullImage allows the caller to pull a compressed image from the server
-func (is *ImageService) PullImage(req *nodev1.PullImageRequest, imageStream grpc.ServerStreamingServer[nodev1.Image]) error {
+func (is *ImageService) PullImage(req *imagev1.PullImageRequest, imageStream grpc.ServerStreamingServer[imagev1.Image]) error {
 	ctx := imageStream.Context()
 	log := is.log.With("image_id", req.ImageId)
 	log.Info("got pull image request")
@@ -117,7 +118,7 @@ func (is *ImageService) PullImage(req *nodev1.PullImageRequest, imageStream grpc
 		if n == 0 {
 			continue
 		}
-		if err := imageStream.Send(&nodev1.Image{ImageData: chunk[:n]}); err != nil {
+		if err := imageStream.Send(&imagev1.Image{ImageData: chunk[:n]}); err != nil {
 			return err
 		}
 		select {
@@ -132,7 +133,7 @@ func (is *ImageService) PullImage(req *nodev1.PullImageRequest, imageStream grpc
 	return nil
 }
 
-func filesToArchive(ctx context.Context, log *slog.Logger, req *nodev1.PullImageRequest) ([]archives.FileInfo, error) {
+func filesToArchive(ctx context.Context, log *slog.Logger, req *imagev1.PullImageRequest) ([]archives.FileInfo, error) {
 	allFiles, err := archives.FilesFromDisk(ctx, nil, map[string]string{nodev1.SnapshotPath(req.ImageId): ""})
 	if err != nil {
 		return nil, fmt.Errorf("unable to archive checkpoint: %w", err)
