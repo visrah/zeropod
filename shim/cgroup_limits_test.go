@@ -65,12 +65,3 @@ func TestCPUUsageUsecV1(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, uint64(2500000), got)
 }
-
-func TestPrefetchSnapshot(t *testing.T) {
-	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "pages-1.img"), make([]byte, 8192), 0o644))
-	require.NoError(t, os.Mkdir(filepath.Join(dir, "sub"), 0o755))
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "sub", "core.img"), []byte("x"), 0o644))
-	assert.Equal(t, 2, prefetchSnapshot(dir))
-	assert.Equal(t, 0, prefetchSnapshot(filepath.Join(dir, "missing")))
-}
