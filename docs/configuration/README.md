@@ -244,6 +244,26 @@ down; automatic recovery in progress` on every wake and the first client got
 cleanly and the first query worked. This was a single small host with cgroup v1,
 local disk and a warm page cache.
 
+#### CloudNativePG
+
+CloudNativePG (CNPG) needs a few extra steps. Tested with operator 1.31.0 and
+a single instance on k3s 1.36.
+
+* The Cluster resource has no `runtimeClassName`. Add it with a mutating
+  admission policy, Kyverno or a webhook that matches the instance pods
+  (label `cnpg.io/podRole: instance`). Put the zeropod annotations under
+  `spec.inheritedMetadata.annotations` and list both ports in the ports map,
+  for example `postgres=5432,8000`.
+* The instance manager is a Go program that opens an MPTCP socket, which CRIU
+  cannot dump (`Unsupported proto 262 for socket`). Set
+  `spec.env: [{name: GODEBUG, value: multipathtcp=0}]` on the Cluster.
+* Run the manager without `-status-labels` and `-in-place-scaling`. The
+  operator reconciles on every pod update, polls the instance on port 8000
+  and wakes the pod again right after each scale down.
+* Probes use HTTPS on port 8000. Zeropod answers them while scaled down, see
+  [HTTPS probes](#https-probes).
+* Use `instances: 1`. Replicas hold replication connections to the primary.
+
 ### Stop Signal and Stop Timeout
 
 ```yaml
