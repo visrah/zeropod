@@ -1,14 +1,25 @@
 package shim
 
 import (
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 func TestReorderPath(t *testing.T) {
-	in := "/var/lib/rancher/k3s/data/cni:/var/lib/rancher/k3s/data/abc/bin:/usr/local/bin:/usr/bin:/bin"
-	assert.Equal(t, "/usr/local/bin:/usr/bin:/bin:/var/lib/rancher/k3s/data/cni:/var/lib/rancher/k3s/data/abc/bin", ReorderPath(in))
-	assert.Equal(t, "/usr/bin:/bin", ReorderPath("/usr/bin:/bin"))
+	root := t.TempDir()
+	bundled := filepath.Join(root, "anywhere", "data", "abc", "bin")
+	system := filepath.Join(root, "usr", "bin")
+	require.NoError(t, os.MkdirAll(bundled, 0o755))
+	require.NoError(t, os.MkdirAll(system, 0o755))
+	require.NoError(t, os.Symlink("busybox", filepath.Join(bundled, "tar")))
+	require.NoError(t, os.WriteFile(filepath.Join(system, "tar"), nil, 0o755))
+
+	in := bundled + ":" + system + ":/does/not/exist"
+	assert.Equal(t, system+":/does/not/exist:"+bundled, ReorderPath(in))
+	assert.Equal(t, system, ReorderPath(system))
 	assert.Equal(t, "", ReorderPath(""))
 }
