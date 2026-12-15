@@ -95,6 +95,10 @@ func (c *Container) restore(ctx context.Context) (*runc.Container, process.Proce
 		createReq.Checkpoint = ""
 	}
 
+	if createReq.Checkpoint != "" {
+		c.removeStaleSysV(ctx)
+	}
+
 	container, err := runc.NewContainer(namespaces.WithNamespace(ctx, c.cfg.ContainerdNamespace), c.platform, createReq)
 	if err != nil {
 		return nil, nil, err
@@ -325,4 +329,27 @@ func getSandboxIP(cfg *v1.Config) (*netip.Addr, error) {
 		return nil, fmt.Errorf("sandbox IP not found")
 	}
 	return &sandboxIPs[0], nil
+}
+
+// removeStaleSysV cleans up SysV shared memory the checkpointed container left
+// in the IPC namespace it shares with its pod, as CRIU can't restore it
+// otherwise. Failures are only logged, the restore decides about success.
+func (c *Container) removeStaleSysV(ctx context.Context) {
+	spec, err := GetSpec(c.Bundle)
+	if err != nil {
+		log.G(ctx).Warnf("reading spec to clean up sysv ipc: %s", err)
+		return
+	}
+	path := podIPCNamespacePath(spec)
+	if path == "" {
+		return
+	}
+	n, err := removeStaleSysVShm(ctx, path)
+	if err != nil {
+		log.G(ctx).Warnf("cleaning up sysv shm in %s: %s", path, err)
+		return
+	}
+	if n > 0 {
+		log.G(ctx).Infof("removed %d stale sysv shm segments from %s", n, path)
+	}
 }

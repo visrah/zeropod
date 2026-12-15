@@ -153,6 +153,12 @@ things are different from a stateless app:
 * The data directory has to be on a volume that nothing else writes to while the
   container is scaled down. Open files are checked on restore and a changed
   size fails the restore.
+* PostgreSQL keeps a small SysV shared memory segment. In a pod the container
+  joins the IPC namespace of the pod, so the segment outlives the checkpointed
+  process and CRIU fails on restore with `Failed to create shm set: File
+  exists`. Before a restore the shim removes SysV shared memory segments that
+  no process is attached to from that namespace. Containers that share the
+  namespace with a database should not keep unattached segments around.
 * A client connected over a unix socket from outside the container's processes
   makes the checkpoint fail (CRIU can't dump half of a unix connection).
 
@@ -182,6 +188,12 @@ scale-down, including the connection hand-over:
 | Redis 7.0, 300k keys | 0.25 s | 0.14 s | 0.15 s |
 | PostgreSQL 16, 2M rows | 0.28 s | 0.16 s | 0.23 s |
 | MySQL 8.0, 1M rows, 256MB buffer pool | 0.42 s | 0.26 s | 0.32 s |
+
+In k3s v1.33 (runc, cgroup v1, 1.5M-row table, 128MB shared_buffers,
+500m/512Mi requests) PostgreSQL woke in 253 to 258 ms measured from the client
+including `psql` start-up, MySQL (500k rows, 256MB buffer pool) in 445 to 464 ms,
+and Redis (300k keys) in 149 to 174 ms. Scale-down took 0.11 s, 0.38 s and 0.25 s.
+All three scaled their pod requests to 1m / 1Ki while scaled down.
 
 Requests after the first one took 6 to 66 ms. A client connection that was open
 during the scale-down is broken (for example `Lost connection to MySQL server
