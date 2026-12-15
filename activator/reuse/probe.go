@@ -1,6 +1,7 @@
 package reuse
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"net"
@@ -61,8 +62,13 @@ func handleProbe(conn *net.TCPConn) error {
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		return err
 	}
+	r := bufio.NewReaderSize(conn, 1024)
+	if head, _ := r.Peek(3); activator.IsTLSHandshake(head) {
+		// HTTPS probe, the plain response below would fail its handshake.
+		return activator.ServeTLSProbe(replayConn{Conn: conn, r: r})
+	}
 	var buf [1024]byte
-	_, _ = conn.Read(buf[:])
+	_, _ = r.Read(buf[:])
 
 	_, err := conn.Write([]byte("HTTP/1.1 200 OK\r\nServer: zeropod probe\r\nConnection: close\r\n\r\nok\n"))
 	if err != nil {
@@ -92,3 +98,11 @@ func (pl *probeListener) closeListener() {
 func (pl *probeListener) close() {
 	pl.closeListener()
 }
+
+// replayConn reads through r so bytes that were peeked are not lost.
+type replayConn struct {
+	net.Conn
+	r *bufio.Reader
+}
+
+func (c replayConn) Read(p []byte) (int, error) { return c.r.Read(p) }

@@ -28,6 +28,15 @@ func (c *Container) detectProbe(ctx context.Context) activator.ConnHook {
 			log.G(ctx).Debug("detected TCP kube-probe, ignoring connection")
 			return conn, false, nil
 		}
+		if head, _ := conn.Peek(3); activator.IsTLSHandshake(head) {
+			// HTTPS probe, for example CloudNativePG probes its instance
+			// manager over TLS. Answer it here so the app is not restored.
+			log.G(ctx).Debug("detected TLS kube-probe, responding")
+			if err := activator.ServeTLSProbe(conn); err != nil {
+				log.G(ctx).Warnf("responding to TLS kube-probe: %s", err)
+			}
+			return conn, false, nil
+		}
 		if isHTTPProbe(ctx, conn) {
 			log.G(ctx).Debug("detected HTTP kube-probe request, responding")
 			if err := probeResponse(conn); err != nil {

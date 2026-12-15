@@ -60,6 +60,18 @@ larger than that, traffic will just be passed through and the app will be
 restored on each probe request. In that case, the limit can be increased with the
 [probe buffer size](#zeropodctroxdevprobe-buffer-size) annotation.
 
+### HTTPS probes
+
+Probes with `scheme: HTTPS` are answered while the container is scaled down,
+too. Zeropod completes the TLS handshake with a self-signed certificate and
+replies `200` to requests with a `kube-probe/` user agent. Kubelet does not
+verify probe certificates, so this works with applications that serve their
+probes over TLS, for example the instance manager of CloudNativePG on port
+8000. Requests from the kubelet address that are not probes get a
+`421` and do not wake the container, so do not use the kubelet node address
+for real client traffic to such a pod. The probe port must be in the
+[ports map](#ports-map).
+
 ## Annotations
 
 The behavior of zeropod can be adjusted with a number of pod annotations.

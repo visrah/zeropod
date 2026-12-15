@@ -700,8 +700,13 @@ func (s *Server) GetKubeletAddr(isV6 bool) (*netip.Addr, error) {
 	if err := kubeletAddrMap.Lookup(key, &value); err != nil {
 		return nil, fmt.Errorf("looking up kubelet addr from map %s: %w", mapName, err)
 	}
-	s.kubeletAddr = new(netip.AddrFrom4(value))
-	return new(netip.AddrFrom4(value)), nil
+	addr := netip.AddrFrom4(value)
+	if addr.IsUnspecified() {
+		// not learned yet, do not cache so a later lookup can succeed
+		return nil, fmt.Errorf("kubelet addr in map %s is not set yet", mapName)
+	}
+	s.kubeletAddr = &addr
+	return &addr, nil
 }
 
 func GetSandboxIPs(ifaceName string) ([]netip.Addr, error) {
