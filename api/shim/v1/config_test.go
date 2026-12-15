@@ -3,6 +3,7 @@ package v1
 import (
 	"context"
 	"runtime"
+	"syscall"
 	"testing"
 	"time"
 
@@ -23,6 +24,24 @@ func TestNewConfig(t *testing.T) {
 			},
 			assertCfg: func(t *testing.T, cfg *Config) {
 				assert.Equal(t, []uint16{80, 81}, cfg.Ports)
+			},
+		},
+		"stop signal and timeout": {
+			annotations: map[string]string{
+				CRIContainerNameAnnotation: "container1",
+				StopSignalAnnotationKey:    "SIGINT",
+				StopTimeoutAnnotationKey:   "45s",
+			},
+			assertCfg: func(t *testing.T, cfg *Config) {
+				assert.Equal(t, syscall.SIGINT, cfg.StopSignal)
+				assert.Equal(t, 45*time.Second, cfg.StopTimeout)
+			},
+		},
+		"stop defaults": {
+			annotations: map[string]string{CRIContainerNameAnnotation: "container1"},
+			assertCfg: func(t *testing.T, cfg *Config) {
+				assert.Nil(t, cfg.StopSignal)
+				assert.Equal(t, 30*time.Second, cfg.StopTimeout)
 			},
 		},
 		"container names": {
@@ -146,4 +165,18 @@ func TestNewConfigDryRunMigrateConflict(t *testing.T) {
 	require.NoError(t, err)
 	assert.True(t, cfg.DryRun)
 	assert.False(t, cfg.AnyMigrationEnabled())
+}
+
+func TestParseSignal(t *testing.T) {
+	for in, want := range map[string]syscall.Signal{
+		"SIGTERM": syscall.SIGTERM, "term": syscall.SIGTERM, " SIGINT ": syscall.SIGINT,
+	} {
+		got, err := ParseSignal(in)
+		require.NoError(t, err, in)
+		assert.Equal(t, want, got, in)
+	}
+	for _, in := range []string{"SIGKILL", "9", "nope", ""} {
+		_, err := ParseSignal(in)
+		assert.Error(t, err, in)
+	}
 }

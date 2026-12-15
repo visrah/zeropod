@@ -11,6 +11,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/containerd/containerd/v2/pkg/namespaces"
@@ -36,6 +37,8 @@ const (
 	ProxyTimeoutAnnotationKey        = "zeropod.ctrox.dev/proxy-timeout"
 	ConnectTimeoutAnnotationKey      = "zeropod.ctrox.dev/connect-timeout"
 	DisableMigrateDataAnnotationKey  = "zeropod.ctrox.dev/disable-migrate-data"
+	StopSignalAnnotationKey          = "zeropod.ctrox.dev/stop-signal"
+	StopTimeoutAnnotationKey         = "zeropod.ctrox.dev/stop-timeout"
 	CRIContainerNameAnnotation       = "io.kubernetes.cri.container-name"
 	CRIContainerTypeAnnotation       = "io.kubernetes.cri.container-type"
 	CRIPodNameAnnotation             = "io.kubernetes.cri.sandbox-name"
@@ -45,6 +48,7 @@ const (
 	defaultScaleDownDuration = time.Minute
 	defaultProxyTimeout      = time.Second * 5
 	defaultConnectTimeout    = time.Second * 5
+	defaultStopTimeout       = time.Second * 30
 	containersDelim          = ","
 	portsDelim               = containersDelim
 	mappingDelim             = ";"
@@ -76,6 +80,8 @@ var ContainerdAnnotations = []string{
 	ProxyTimeoutAnnotationKey,
 	ConnectTimeoutAnnotationKey,
 	DisableMigrateDataAnnotationKey,
+	StopSignalAnnotationKey,
+	StopTimeoutAnnotationKey,
 	"io.containerd.runc.v2.group",
 }
 
@@ -99,7 +105,13 @@ type AnnotationConfig struct {
 	ProxyTimeout          time.Duration
 	ConnectTimeout        time.Duration
 	DisableMigrateData    bool
-	Spec                  *specs.Spec
+	// StopSignal is sent on scale-down when checkpointing is disabled. Zero
+	// means the process is killed right away.
+	StopSignal os.Signal
+	// StopTimeout is how long to wait for the process to exit after
+	// StopSignal before it is killed.
+	StopTimeout time.Duration
+	Spec        *specs.Spec
 }
 
 type Config struct {
@@ -187,6 +199,21 @@ func NewConfig(ctx context.Context, spec *specs.Spec) (*Config, error) {
 	disableCheckpointing := false
 	if disableCheckpointValue != "" {
 		disableCheckpointing, err = strconv.ParseBool(disableCheckpointValue)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	var stopSignal os.Signal
+	if v := spec.Annotations[StopSignalAnnotationKey]; v != "" {
+		stopSignal, err = ParseSignal(v)
+		if err != nil {
+			return nil, err
+		}
+	}
+	stopTimeout := defaultStopTimeout
+	if v := spec.Annotations[StopTimeoutAnnotationKey]; v != "" {
+		stopTimeout, err = time.ParseDuration(v)
 		if err != nil {
 			return nil, err
 		}
@@ -327,6 +354,8 @@ func NewConfig(ctx context.Context, spec *specs.Spec) (*Config, error) {
 		ProxyTimeout:          proxyTimeout,
 		ConnectTimeout:        connectTimeout,
 		DisableMigrateData:    disableMigrateData,
+		StopSignal:            stopSignal,
+		StopTimeout:           stopTimeout,
 		Spec:                  spec,
 	}
 	return cfg, nil
@@ -415,4 +444,26 @@ func (cfg *Config) Write(optPath string) error {
 		return fmt.Errorf("unable to write shim file: %w", err)
 	}
 	return nil
+}
+
+var stopSignals = map[string]syscall.Signal{
+	"SIGTERM": syscall.SIGTERM,
+	"SIGINT":  syscall.SIGINT,
+	"SIGQUIT": syscall.SIGQUIT,
+	"SIGHUP":  syscall.SIGHUP,
+	"SIGUSR1": syscall.SIGUSR1,
+	"SIGUSR2": syscall.SIGUSR2,
+}
+
+// ParseSignal parses a signal name like SIGTERM or TERM. Only signals that
+// make sense as a graceful stop request are accepted.
+func ParseSignal(name string) (os.Signal, error) {
+	n := strings.ToUpper(strings.TrimSpace(name))
+	if !strings.HasPrefix(n, "SIG") {
+		n = "SIG" + n
+	}
+	if sig, ok := stopSignals[n]; ok {
+		return sig, nil
+	}
+	return nil, fmt.Errorf("unsupported stop signal %q", name)
 }

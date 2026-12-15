@@ -119,6 +119,39 @@ a complete restart instead of from memory images. If enabled, the process will
 be killed on scale-down and all state is lost. This might be useful for some
 use cases where the application is stateless and super fast to start up.
 
+### Stop Signal and Stop Timeout
+
+```yaml
+zeropod.ctrox.dev/stop-signal: "SIGINT"
+zeropod.ctrox.dev/stop-timeout: "30s"
+```
+
+Only used when [checkpointing is disabled](#disable-checkpointing). By default
+the process is killed with SIGKILL on scale-down. With `stop-signal` set, the
+shim sends that signal first, waits up to `stop-timeout` (default `30s`) for the
+process to exit, and only kills it if it is still running. Accepted signals are
+SIGTERM, SIGINT, SIGQUIT, SIGHUP, SIGUSR1 and SIGUSR2.
+
+This is meant for stateful workloads like databases, where a SIGKILL means
+crash recovery (or lost writes) on every wake-up. The data has to live on a
+volume that outlives the container. Only the process is stopped and started
+again, nothing is checkpointed. The process must install a handler for the
+signal, otherwise it is ignored when it runs as PID 1 and the timeout is spent
+waiting.
+
+Suggested settings, to be verified for your versions and data sizes:
+
+| Workload | Annotations |
+| --- | --- |
+| PostgreSQL | `stop-signal: SIGINT` (fast shutdown; SIGTERM waits for clients to disconnect) |
+| MySQL / MariaDB | `stop-signal: SIGTERM` |
+| Valkey / Redis | `stop-signal: SIGTERM`, and set `shutdown-on-sigterm save` (or use AOF) so the dataset is written |
+
+Combine with `disable-checkpointing: "true"` and a `scaledown-duration` longer
+than the longest background job, since idle detection only sees inbound TCP
+traffic. Wake-up time is the start time of the database itself, so measure it
+with your own data directory.
+
 ### Disable Probe Detection
 
 ```yaml

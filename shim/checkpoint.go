@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/containerd/containerd/v2/cmd/containerd-shim-runc-v2/process"
@@ -65,8 +66,12 @@ func (c *Container) kill(ctx context.Context) error {
 	}
 
 	before := time.Now()
-	// we simply force-delete the container from runc, which executes a kill
-	// signal and then waits until the process is fully stopped.
+	if sig, ok := c.cfg.StopSignal.(syscall.Signal); ok {
+		c.gracefulStop(ctx, initProcess, sig)
+	}
+	// we force-delete the container from runc, which executes a kill
+	// signal if the process is still alive and then waits until the process
+	// is fully stopped.
 	if err := initProcess.Runtime().Delete(ctx, c.id, &runcC.DeleteOpts{Force: true}); err != nil {
 		return err
 	}
@@ -251,4 +256,40 @@ func getLastLines(filepath string, num int) (string, error) {
 		linesRead++
 	}
 	return strings.Join(lines, "\n"), nil
+}
+
+// gracefulStop sends sig to the container's init process and waits until it
+// has stopped or the stop timeout is over. It cannot use the process' Wait as
+// exit handling is blocked on the checkpoint/restore lock we are holding, so
+// it polls the runc state instead. Errors are logged only, the caller falls
+// back to force-deleting the container.
+func (c *Container) gracefulStop(ctx context.Context, p *process.Init, sig syscall.Signal) {
+	log.G(ctx).Infof("sending %s and waiting up to %s for process to stop", sig, c.cfg.StopTimeout)
+	if err := p.Kill(ctx, uint32(sig), false); err != nil {
+		log.G(ctx).WithError(err).Warn("sending stop signal, killing instead")
+		return
+	}
+	ctx, cancel := context.WithTimeout(ctx, c.cfg.StopTimeout)
+	defer cancel()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		state, err := p.Runtime().State(ctx, c.id)
+		if err != nil {
+			if ctx.Err() == nil {
+				log.G(ctx).WithError(err).Warn("getting container state, killing instead")
+			}
+			break
+		}
+		if state.Status == "stopped" {
+			return
+		}
+		select {
+		case <-ctx.Done():
+		case <-ticker.C:
+			continue
+		}
+		break
+	}
+	log.G(ctx).Warnf("process did not stop within %s, killing", c.cfg.StopTimeout)
 }
