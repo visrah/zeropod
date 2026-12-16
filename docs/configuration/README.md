@@ -492,7 +492,9 @@ document](../architecture/reuseport.md) for more details on how this works.
 
 CRIU probes the kernel on every dump and restore unless it can load a cache
 file, and it only writes that cache to a tmpfs. The image builds CRIU with
-`RUNDIR=/dev/shm` for this reason (`CRIU_RUNDIR` build argument). On a test node
+`RUNDIR=/dev/shm/zeropod` for this reason (`CRIU_RUNDIR` build argument). The
+shim creates that directory root-only, because CRIU does not check who owns the
+cache file and `/dev/shm` itself is world writable. On a test node
 where `/run` was ext4, this took the CRIU part of a MariaDB wake from 95-112 ms
 to 67-79 ms, and the first reply from 122-135 ms to 91-106 ms. If your nodes
 already have a tmpfs `/run`, the cache already works there and this changes
