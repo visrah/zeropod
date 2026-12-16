@@ -99,6 +99,23 @@ func (c *Container) restore(ctx context.Context) (*runc.Container, process.Proce
 		c.removeStaleSysV(ctx)
 	}
 
+	// a boost of an earlier restore may still be running, end it first
+	c.cpuBoost.finish()
+	var boost *cpuBoost
+	if c.cfg.RestoreCPUBoost > 0 && createReq.Checkpoint != "" {
+		if r := c.cfg.Spec.Linux; r != nil && r.Resources != nil && r.Resources.CPU != nil && r.Resources.CPU.Quota != nil {
+			boost = startCPUBoost(log.G(ctx), newCgroupLimiter(), c.Bundle, *r.Resources.CPU.Quota, c.cpuCgroup)
+		}
+	}
+	c.cpuBoost = boost
+	// always put the limits back, also when the restore fails
+	restored := false
+	defer func() {
+		if !restored {
+			boost.abort()
+		}
+	}()
+
 	container, err := runc.NewContainer(namespaces.WithNamespace(ctx, c.cfg.ContainerdNamespace), c.platform, createReq)
 	if err != nil {
 		return nil, nil, err
@@ -128,6 +145,11 @@ func (c *Container) restore(ctx context.Context) (*runc.Container, process.Proce
 	}
 	c.Container = container
 	c.process = p
+	restored = true
+	boost.settle(p.Pid(), c.cfg.RestoreCPUBoost)
+	if l, err := newCgroupLimiter().cpuLimitOf(p.Pid()); err == nil {
+		c.cpuCgroup = l
+	}
 	c.setPhaseNotify(v1.ContainerPhase_RUNNING, time.Since(beforeRestore))
 	log.G(ctx).Printf("restored process: %d in %s", p.Pid(), c.metrics.LastRestoreDuration.AsDuration())
 

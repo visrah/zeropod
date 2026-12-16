@@ -134,6 +134,30 @@ func TestNewConfig(t *testing.T) {
 				assert.Equal(t, time.Duration(0), cfg.ProxyTimeout)
 			},
 		},
+		"restore cpu boost off by default": {
+			annotations: map[string]string{},
+			assertCfg: func(t *testing.T, cfg *Config) {
+				assert.Equal(t, time.Duration(0), cfg.RestoreCPUBoost)
+			},
+		},
+		"restore cpu boost true uses the default window": {
+			annotations: map[string]string{RestoreCPUBoostAnnotationKey: "true"},
+			assertCfg: func(t *testing.T, cfg *Config) {
+				assert.Equal(t, defaultRestoreCPUBoost, cfg.RestoreCPUBoost)
+			},
+		},
+		"restore cpu boost duration": {
+			annotations: map[string]string{RestoreCPUBoostAnnotationKey: "2500ms"},
+			assertCfg: func(t *testing.T, cfg *Config) {
+				assert.Equal(t, 2500*time.Millisecond, cfg.RestoreCPUBoost)
+			},
+		},
+		"restore cpu boost false": {
+			annotations: map[string]string{RestoreCPUBoostAnnotationKey: "false"},
+			assertCfg: func(t *testing.T, cfg *Config) {
+				assert.Equal(t, time.Duration(0), cfg.RestoreCPUBoost)
+			},
+		},
 		"proxy timeout default": {
 			annotations: map[string]string{},
 			assertCfg: func(t *testing.T, cfg *Config) {
@@ -206,4 +230,13 @@ func TestNewConfigNegativeProxyTimeout(t *testing.T) {
 		},
 	})
 	require.Error(t, err)
+}
+
+func TestNewConfigInvalidRestoreCPUBoost(t *testing.T) {
+	for _, v := range []string{"fast", "-1s"} {
+		_, err := NewConfig(context.Background(), &specs.Spec{
+			Annotations: map[string]string{PortsAnnotationKey: "app=8080", RestoreCPUBoostAnnotationKey: v},
+		})
+		require.Error(t, err, v)
+	}
 }

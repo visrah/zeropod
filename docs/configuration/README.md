@@ -285,6 +285,24 @@ The patches in `criu/` make CRIU read the limits from `/proc` instead, so it
 also works without the capability. If a checkpoint fails because of MPTCP, the
 failure event and the shim log name the cause.
 
+### Restore CPU Boost
+
+```yaml
+zeropod.ctrox.dev/restore-cpu-boost: "true"   # or a duration, for example "1500ms"
+```
+
+A restore reads the snapshot and rebuilds the process, and the application
+then handles the request that woke it. With a small CPU limit the kernel
+throttles that work. With this annotation zeropod lifts the CPU limit of the
+container (and of its pod cgroup) for the restore and for a short window after
+it (`true` means 1s), then writes the original limits back. Off by default,
+because the container can use more CPU than its limit during that window.
+
+Measured on a cgroup v1 test node with Postgres and a limit of 250m: median
+warm wake 278 ms without and 228 ms with the boost (5 wakes each, large
+spread). The cgroup v2 path is covered by unit tests only, not tested on a
+node. Storage speed and snapshot size are not helped by this.
+
 ### Stop Signal and Stop Timeout
 
 ```yaml

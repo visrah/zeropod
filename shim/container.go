@@ -60,22 +60,27 @@ type Container struct {
 	// runtime after a failure, so a config reload does not undo it.
 	checkpointFallback atomic.Bool
 	cpuSample          cpuSample
-	skipStart          bool
-	netNS              ns.NetNS
-	scaleDownTimer     *time.Timer
-	initTimer          *time.Timer
-	initBackoff        time.Duration
-	evacDrainStarted   atomic.Bool
-	drainTimer         *time.Timer
-	drainStartTime     time.Time
-	platform           stdio.Platform
-	preRestore         func() HandleStartedFunc
-	postRestore        func(*runc.Container, HandleStartedFunc)
-	events             chan *v1.ContainerStatus
-	evacuation         sync.Once
-	metrics            *v1.ContainerMetrics
-	runcVersion        string
-	lastConfigReload   time.Time
+	// cpuCgroup is the CPU cgroup the container last ran in, used to find the
+	// pod cgroup for restore-cpu-boost.
+	cpuCgroup cpuLimit
+	// cpuBoost is the boost of the last restore, nil if there was none.
+	cpuBoost         *cpuBoost
+	skipStart        bool
+	netNS            ns.NetNS
+	scaleDownTimer   *time.Timer
+	initTimer        *time.Timer
+	initBackoff      time.Duration
+	evacDrainStarted atomic.Bool
+	drainTimer       *time.Timer
+	drainStartTime   time.Time
+	platform         stdio.Platform
+	preRestore       func() HandleStartedFunc
+	postRestore      func(*runc.Container, HandleStartedFunc)
+	events           chan *v1.ContainerStatus
+	evacuation       sync.Once
+	metrics          *v1.ContainerMetrics
+	runcVersion      string
+	lastConfigReload time.Time
 }
 
 func New(ctx context.Context, cfg *v1.Config, r *taskAPI.CreateTaskRequest, pt stdio.Platform, events chan *v1.ContainerStatus) (*Container, error) {
@@ -137,6 +142,11 @@ func (c *Container) Register(ctx context.Context, container *runc.Container) err
 		c.setPhaseNotify(v1.ContainerPhase_SCALED_DOWN, 0)
 	} else {
 		c.setPhaseNotify(v1.ContainerPhase_RUNNING, 0)
+	}
+	if !c.SkipStart() {
+		if l, err := newCgroupLimiter().cpuLimitOf(c.Pid()); err == nil {
+			c.cpuCgroup = l
+		}
 	}
 	if err := ensureRootOnlyDir(KdatDir); err != nil {
 		// not fatal: without the directory CRIU just skips its cache

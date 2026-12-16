@@ -97,6 +97,10 @@ func (c *Container) checkpoint(ctx context.Context) error {
 		return err
 	}
 	log.G(ctx).Infof("checkpointing process %d of container to %s", c.process.Pid(), snapshotDir)
+	// remember the cgroup before the process is gone, restore-cpu-boost needs it
+	if l, err := newCgroupLimiter().cpuLimitOf(c.process.Pid()); err == nil {
+		c.cpuCgroup = l
+	}
 
 	initProcess, ok := c.process.(*process.Init)
 	if !ok {

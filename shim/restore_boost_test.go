@@ -1,0 +1,99 @@
+package shim
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/containerd/log"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func writeFile(t *testing.T, path, content string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o644))
+}
+
+func readFile(t *testing.T, path string) string {
+	t.Helper()
+	b, err := os.ReadFile(path)
+	require.NoError(t, err)
+	return string(b)
+}
+
+const testConfig = `{"ociVersion":"1.0.2","process":{"args":["a"]},"linux":{"resources":{"memory":{"limit":1073741824},"cpu":{"shares":256,"quota":25000,"period":100000}}}}`
+
+func TestRestoreCPUBoost(t *testing.T) {
+	for name, v2 := range map[string]bool{"cgroup v1": false, "cgroup v2": true} {
+		t.Run(name, func(t *testing.T) {
+			root := t.TempDir()
+			sysfs := filepath.Join(root, "sys")
+			proc := filepath.Join(root, "proc")
+			bundle := filepath.Join(root, "bundle")
+			writeFile(t, filepath.Join(bundle, "config.json"), testConfig)
+
+			rel := "/kubepods/burstable/pod1/ctr"
+			var podLimit, podOrig, ctrFile string
+			var old cpuLimit
+			if v2 {
+				writeFile(t, filepath.Join(proc, "11", "cgroup"), "0::"+rel+"\n")
+				old = cpuLimit{dir: filepath.Join(sysfs, rel), v2: true}
+				podLimit = filepath.Join(sysfs, "kubepods/burstable/pod1/cpu.max")
+				podOrig = "25000 100000"
+				writeFile(t, podLimit, podOrig+"\n")
+				ctrFile = filepath.Join(sysfs, rel, "cpu.max")
+			} else {
+				writeFile(t, filepath.Join(proc, "11", "cgroup"), "4:cpu,cpuacct:"+rel+"\n3:cpuset:"+rel+"\n")
+				old = cpuLimit{dir: filepath.Join(sysfs, "cpu,cpuacct", rel)}
+				podLimit = filepath.Join(sysfs, "cpu,cpuacct/kubepods/burstable/pod1/cpu.cfs_quota_us")
+				podOrig = "25000"
+				writeFile(t, podLimit, podOrig+"\n")
+				ctrFile = filepath.Join(sysfs, "cpu,cpuacct", rel, "cpu.cfs_quota_us")
+			}
+			limiter := cgroupLimiter{sysfs: sysfs, proc: proc}
+
+			b := startCPUBoost(log.L, limiter, bundle, 25000, old)
+			require.NotNil(t, b)
+			assert.Contains(t, readFile(t, filepath.Join(bundle, "config.json")), `"quota":-1`)
+			assert.Contains(t, readFile(t, filepath.Join(bundle, "config.json")), `"limit":1073741824`, "other fields are kept")
+			if v2 {
+				assert.Equal(t, "max 100000", readFile(t, podLimit))
+			} else {
+				assert.Equal(t, "-1", readFile(t, podLimit))
+			}
+
+			// runc creates the container cgroup from the edited config.json
+			if v2 {
+				writeFile(t, ctrFile, "max 100000\n")
+			} else {
+				writeFile(t, ctrFile, "-1\n")
+			}
+			b.settle(11, 0)
+			b.finish()
+			b.finish() // idempotent
+
+			assert.JSONEq(t, testConfig, readFile(t, filepath.Join(bundle, "config.json")))
+			assert.Equal(t, podOrig, readFile(t, podLimit))
+			assert.Equal(t, podOrig, readFile(t, ctrFile))
+		})
+	}
+}
+
+func TestRestoreCPUBoostSkipsWithoutLimit(t *testing.T) {
+	b := startCPUBoost(log.L, newCgroupLimiter(), t.TempDir(), 0, cpuLimit{})
+	assert.Nil(t, b)
+	b.settle(1, 0) // nil safe
+	b.finish()
+	b.abort()
+}
+
+func TestRestoreCPUBoostRestoresConfigOnFailedRestore(t *testing.T) {
+	bundle := t.TempDir()
+	writeFile(t, filepath.Join(bundle, "config.json"), testConfig)
+	b := startCPUBoost(log.L, cgroupLimiter{sysfs: t.TempDir(), proc: t.TempDir()}, bundle, 25000, cpuLimit{})
+	require.NotNil(t, b)
+	b.abort() // restore failed, no process
+	assert.JSONEq(t, testConfig, readFile(t, filepath.Join(bundle, "config.json")))
+}

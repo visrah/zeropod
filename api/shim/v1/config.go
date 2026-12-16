@@ -40,6 +40,7 @@ const (
 	StopSignalAnnotationKey          = "zeropod.ctrox.dev/stop-signal"
 	StopTimeoutAnnotationKey         = "zeropod.ctrox.dev/stop-timeout"
 	CPUActivityAnnotationKey         = "zeropod.ctrox.dev/cpu-activity-threshold"
+	RestoreCPUBoostAnnotationKey     = "zeropod.ctrox.dev/restore-cpu-boost"
 	CRIContainerNameAnnotation       = "io.kubernetes.cri.container-name"
 	CRIContainerTypeAnnotation       = "io.kubernetes.cri.container-type"
 	CRIPodNameAnnotation             = "io.kubernetes.cri.sandbox-name"
@@ -49,6 +50,7 @@ const (
 	defaultScaleDownDuration = time.Minute
 	defaultProxyTimeout      = time.Second * 5
 	defaultConnectTimeout    = time.Second * 5
+	defaultRestoreCPUBoost   = time.Second
 	defaultStopTimeout       = time.Second * 30
 	containersDelim          = ","
 	portsDelim               = containersDelim
@@ -84,6 +86,7 @@ var ContainerdAnnotations = []string{
 	StopSignalAnnotationKey,
 	StopTimeoutAnnotationKey,
 	CPUActivityAnnotationKey,
+	RestoreCPUBoostAnnotationKey,
 	"io.containerd.runc.v2.group",
 }
 
@@ -92,6 +95,9 @@ type AnnotationConfig struct {
 	Ports                 []uint16
 	ScaleDownDuration     time.Duration
 	DisableCheckpointing  bool
+	// RestoreCPUBoost lifts the CPU limit of the container while it is
+	// restored and for this long after. Zero keeps the limit in place.
+	RestoreCPUBoost       time.Duration
 	DryRun                bool
 	PreDump               bool
 	Migrate               []string
@@ -207,6 +213,20 @@ func NewConfig(ctx context.Context, spec *specs.Spec) (*Config, error) {
 		disableCheckpointing, err = strconv.ParseBool(disableCheckpointValue)
 		if err != nil {
 			return nil, err
+		}
+	}
+
+	var restoreCPUBoost time.Duration
+	if v := spec.Annotations[RestoreCPUBoostAnnotationKey]; v != "" {
+		// "true" uses the default window, a duration sets it
+		if on, berr := strconv.ParseBool(v); berr == nil {
+			if on {
+				restoreCPUBoost = defaultRestoreCPUBoost
+			}
+		} else if restoreCPUBoost, err = time.ParseDuration(v); err != nil {
+			return nil, fmt.Errorf("%s must be true, false or a duration: %w", RestoreCPUBoostAnnotationKey, err)
+		} else if restoreCPUBoost < 0 {
+			return nil, fmt.Errorf("%s must not be negative", RestoreCPUBoostAnnotationKey)
 		}
 	}
 
@@ -355,6 +375,7 @@ func NewConfig(ctx context.Context, spec *specs.Spec) (*Config, error) {
 		Ports:                 containerPorts,
 		ScaleDownDuration:     dur,
 		DisableCheckpointing:  disableCheckpointing,
+		RestoreCPUBoost:       restoreCPUBoost,
 		DryRun:                dryRun,
 		PreDump:               preDump,
 		Migrate:               migrate,
