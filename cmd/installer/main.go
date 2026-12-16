@@ -277,6 +277,11 @@ func installRuntime(ctx context.Context, runtime containerRuntime) error {
 	}
 
 	restartRequired, err := configureContainerd(ctx, runtime)
+	if errors.Is(err, errUpdatePodAnnotations) {
+		// the node was configured by an earlier install, so the config must
+		// not be rolled back to the original (that would remove zeropod).
+		return err
+	}
 	if err != nil {
 		if restoreErr := restoreContainerdConfig(runtime, defaultContainerdConfigPath); restoreErr != nil {
 			return fmt.Errorf("unable to configure and restore containerd config: %w: %w", restoreErr, err)
@@ -355,8 +360,7 @@ func configureContainerdv2(ctx context.Context, runtime containerRuntime, contai
 	}
 
 	if zeropodImportConfigured(conf.Imports) {
-		log.Println("runtime already configured, no need to restart containerd")
-		return false, nil
+		return updateConfiguredRuntimeV2(ctx, containerdConfig)
 	}
 
 	existingOpt, containerdOptPath, err := optConfigured(ctx, containerdConfig)
@@ -405,8 +409,7 @@ func configureContainerdv1(ctx context.Context, runtime containerRuntime, contai
 		return false, err
 	}
 	if strings.Contains(string(confContents), zeropodRuntimeKey) {
-		log.Println("runtime already configured, no need to restart containerd")
-		return false, nil
+		return updateConfiguredRuntimeV1(runtime, containerdConfig)
 	}
 
 	// backup the original config
@@ -562,11 +565,15 @@ func writeZeropodRuntimeConfig(containerdConfig, optPath string, existingOpt boo
 }
 
 func annotationsToml() string {
+	return annotationsTomlFor(v1.ContainerdAnnotations)
+}
+
+func annotationsTomlFor(annotations []string) string {
 	var buf bytes.Buffer
 	enc := toml.NewEncoder(&buf)
 	enc.SetArraysMultiline(true)
 	enc.SetIndentSymbol("    ")
-	if err := enc.Encode(v1.ContainerdAnnotations); err != nil {
+	if err := enc.Encode(annotations); err != nil {
 		return "[]"
 	}
 	return buf.String()
@@ -791,4 +798,64 @@ func lookupKeys(m map[string]any, keys ...string) (any, bool) {
 		}
 	}
 	return cur, true
+}
+
+// errUpdatePodAnnotations marks failures while updating an existing install.
+var errUpdatePodAnnotations = errors.New("updating pod annotations of the existing containerd config failed")
+
+// updateConfiguredRuntimeV2 handles a node that already has the zeropod import.
+// The runtime file was written by an earlier install, so it may lack pod
+// annotations that this version of the shim needs. containerd only hands a
+// pod annotation to the shim if it is listed there, a missing one disables the
+// feature without any error.
+func updateConfiguredRuntimeV2(ctx context.Context, containerdConfig string) (bool, error) {
+	runtimeFile := zeropodRuntimeConfigPath(containerdConfig)
+	before, err := os.ReadFile(runtimeFile)
+	if err != nil {
+		return false, fmt.Errorf("%w: reading %s: %w", errUpdatePodAnnotations, runtimeFile, err)
+	}
+
+	changed, err := updatePodAnnotations(runtimeFile, v1.ContainerdAnnotations)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", errUpdatePodAnnotations, err)
+	}
+	if !changed {
+		log.Println("runtime already configured and up to date, no need to restart containerd")
+		return false, nil
+	}
+
+	// sanity check config by loading it again, put the old file back if it
+	// does not load
+	if err := config.LoadConfig(ctx, containerdConfig, &config.Config{}); err != nil {
+		if werr := os.WriteFile(runtimeFile, before, 0644); werr != nil {
+			return false, fmt.Errorf("%w: loading updated containerd config: %w, restoring failed: %w", errUpdatePodAnnotations, err, werr)
+		}
+		return false, fmt.Errorf("%w: loading updated containerd config: %w", errUpdatePodAnnotations, err)
+	}
+	log.Printf("updated pod annotations in %s, containerd has to be restarted", runtimeFile)
+	return true, nil
+}
+
+// updateConfiguredRuntimeV1 is the same for containerd 1.x, where the runtime
+// is a table in the config itself (config.toml.tmpl on k3s and rke2).
+func updateConfiguredRuntimeV1(runtime containerRuntime, containerdConfig string) (bool, error) {
+	target := containerdConfigFile(runtime, containerdConfig)
+	before, err := os.ReadFile(target)
+	if err != nil {
+		log.Printf("runtime already configured but %s can not be read, not updating pod annotations: %s", target, err)
+		return false, nil
+	}
+	changed, err := updatePodAnnotations(target, v1.ContainerdAnnotations)
+	if err != nil {
+		if werr := os.WriteFile(target, before, 0644); werr != nil {
+			return false, fmt.Errorf("%w: %w, restoring failed: %w", errUpdatePodAnnotations, err, werr)
+		}
+		return false, fmt.Errorf("%w: %w", errUpdatePodAnnotations, err)
+	}
+	if !changed {
+		log.Println("runtime already configured and up to date, no need to restart containerd")
+		return false, nil
+	}
+	log.Printf("updated pod annotations in %s, containerd has to be restarted", target)
+	return true, nil
 }

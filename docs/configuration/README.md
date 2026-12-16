@@ -78,6 +78,14 @@ HTTPS probes.
 
 The behavior of zeropod can be adjusted with a number of pod annotations.
 
+containerd only passes a pod annotation to the shim if it is listed in
+`pod_annotations` of the zeropod runtime config. The installer keeps that list
+current: when it runs on a node that already has zeropod and the list lacks an
+annotation of this version, it adds the missing entries (entries you added by
+hand and the rest of the file stay as they are) and restarts containerd. When
+the list is current it changes nothing and does not restart. An annotation
+that is missing from the list has no effect and produces no error.
+
 ### Container Names
 
 ```yaml
@@ -298,10 +306,15 @@ container (and of its pod cgroup) for the restore and for a short window after
 it (`true` means 1s), then writes the original limits back. Off by default,
 because the container can use more CPU than its limit during that window.
 
-Measured on a cgroup v1 test node with Postgres and a limit of 250m: median
-warm wake 278 ms without and 228 ms with the boost (5 wakes each, large
-spread). The cgroup v2 path is covered by unit tests only, not tested on a
-node. Storage speed and snapshot size are not helped by this.
+Measured with Postgres and a limit of 250m:
+
+* cgroup v1 test node: median warm wake 278 ms without and 228 ms with the
+  boost (5 wakes each, large spread).
+* cgroup v2 k3s node (containerd config version 2), reported by a user: median
+  wake 0.85 s without and 0.39 s with the boost (8 wakes each). We did not run
+  this one ourselves.
+
+Storage speed and snapshot size are not helped by this.
 
 ### Stop Signal and Stop Timeout
 
