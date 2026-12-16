@@ -391,6 +391,32 @@ also be toggled with their respective kustomize components.
   localhost traffic will still cause the container to restore if it's already
   scaled down.
 
+### Orphaned Snapshot Cleanup
+
+After a node crash the shims cannot remove their snapshots, and the recreated
+containers get new IDs, so `/var/lib/zeropod/i/<container-id>` dirs are left
+behind. They use disk space and contain container memory. The manager can
+remove them.
+
+* **`-snapshot-gc`** (default `false`, component `manager`): Enables the cleanup.
+  It runs at startup and then every `-snapshot-gc-interval`. It is off by
+  default because it deletes data and needs the containerd socket in the manager
+  container, which the default DaemonSet does not mount. Mount the host
+  `/run/containerd` (or `/run/k3s/containerd` on k3s) and set
+  `-containerd-address` accordingly.
+* **`-snapshot-gc-dry-run`** (default `false`): Only log what would be removed.
+  Recommended for the first run.
+* **`-snapshot-gc-grace`** (default `10m`): A dir is only removed if it and
+  everything in it has not been modified for this long.
+* **`-snapshot-gc-interval`** (default `1h`).
+* **`-containerd-address`** (default `/run/containerd/containerd.sock`).
+
+A dir is removed only if its name is a 64 character hex container ID, it is a
+real directory (symlinks are skipped), no container with that ID exists in any
+containerd namespace, and it is older than the grace period. If containerd
+cannot be listed completely, nothing is removed. Each run logs the number of
+dirs and bytes removed.
+
 ### In-Place Resource Scaling
 
 This makes use of
