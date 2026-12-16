@@ -10,16 +10,16 @@ components:
 # - ../tracker-ignore-localhost
 images:
 - name: installer
-  newName: docker.io/laravelphp/zeropod-installer
-  newTag: v0.13.0
+  newName: ghcr.io/visrah/zeropod-installer
+  newTag: v0.13.0-visrah.1
 - name: manager
-  newName: docker.io/laravelphp/zeropod-manager
-  newTag: v0.13.0
+  newName: ghcr.io/visrah/zeropod-manager
+  newTag: v0.13.0-visrah.1
 patches:
 - patch: |-
     - op: add
       path: /spec/template/spec/initContainers/0/args/-
-      value: -criu-image=docker.io/laravelphp/zeropod-criu:v4.2.1
+      value: -criu-image=ghcr.io/visrah/zeropod-criu:v0.13.0-visrah.1
   target:
     kind: DaemonSet
 apiVersion: kustomize.config.k8s.io/v1beta1
