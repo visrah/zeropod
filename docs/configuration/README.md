@@ -264,7 +264,8 @@ a single instance on k3s 1.36.
   produce pod updates: status labels and in-place resource scaling. Put
   `zeropod.ctrox.dev/disable-status-labels: "true"` and
   `zeropod.ctrox.dev/disable-in-place-scaling: "true"` under
-  `spec.inheritedMetadata.annotations`. The tradeoff: with in-place scaling
+  `spec.inheritedMetadata.annotations` when the cluster is created (a pod that is
+  already scaled down keeps its reduced requests). The tradeoff: with in-place scaling
   disabled the pod's resource requests do not drop while it sleeps. Without
   the second annotation, a Cluster that sets resources flaps between asleep
   and awake (tested).
