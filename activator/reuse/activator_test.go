@@ -42,6 +42,7 @@ type testCase struct {
 }
 
 func TestReuseActivator(t *testing.T) {
+	skipWithoutCgroup2(t)
 	if os.Getenv("IN_NET_PID_NS") == "1" {
 		listenAndServe(t)
 		return
@@ -306,6 +307,7 @@ func TestReuseActivator(t *testing.T) {
 // the accept queue of a dual-stack app listener gets migrated to the probe
 // listener and not the wake listener when the app goes away.
 func TestReuseActivatorMigrateProbe(t *testing.T) {
+	skipWithoutCgroup2(t)
 	require.NoError(t, activator.MountBPFFS(activator.BPFFSPath))
 	nn, err := ns.GetCurrentNS()
 	require.NoError(t, err)
@@ -485,4 +487,14 @@ func diff(before, after map[string]string) map[string]string {
 		}
 	}
 	return leaked
+}
+
+// skipWithoutCgroup2 skips tests that attach eBPF programs to the cgroup v2
+// hierarchy on hosts that do not have it mounted.
+func skipWithoutCgroup2(t *testing.T) {
+	t.Helper()
+	var st syscall.Statfs_t
+	if err := syscall.Statfs("/sys/fs/cgroup", &st); err != nil || st.Type != 0x63677270 {
+		t.Skip("cgroup v2 is not mounted at /sys/fs/cgroup")
+	}
 }

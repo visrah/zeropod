@@ -45,6 +45,7 @@ type Server struct {
 	started         bool
 	peekBufferSize  int
 	lastAddr        string
+	mu              sync.Mutex // guards lastAddr, kubeletAddr and proxyCancel
 	forwardToTarget bool
 	forwardLastConn time.Time
 	targetAddr      string
@@ -251,9 +252,11 @@ func (s *Server) listen(ctx context.Context, port uint16) (int, error) {
 func (s *Server) Stop(ctx context.Context) {
 	log.G(ctx).Debug("stopping activator")
 
+	s.mu.Lock()
 	if s.proxyCancel != nil {
 		s.proxyCancel()
 	}
+	s.mu.Unlock()
 
 	for _, l := range s.listeners {
 		if err := l.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
@@ -261,26 +264,27 @@ func (s *Server) Stop(ctx context.Context) {
 		}
 	}
 
+	// connections still use the maps, wait for them before closing
+	s.wg.Wait()
+
 	if err := s.closeMaps(); err != nil {
 		log.G(ctx).WithError(err).Error("closing bpf maps")
 	}
-
-	s.wg.Wait()
 	log.G(ctx).Debug("activator stopped")
 }
 
 func (s *Server) serve(ctx context.Context, listener net.Listener, port uint16) {
 	wg := sync.WaitGroup{}
+	// connection handlers use the bpf maps, Stop waits for serve to return
+	defer wg.Wait()
 
 	for {
 		conn, err := listener.Accept()
 		if err != nil {
 			select {
 			case <-s.quit:
-				wg.Wait()
 				return
 			case <-ctx.Done():
-				wg.Wait()
 				return
 			default:
 				if !errors.Is(err, net.ErrClosed) {
@@ -315,7 +319,9 @@ func (s *Server) handleConnection(ctx context.Context, netConn net.Conn, port ui
 		return
 	}
 	// store addr for loop detection
+	s.mu.Lock()
 	s.lastAddr = tcpAddr.String()
+	s.mu.Unlock()
 
 	log.G(ctx).Debugf("registering connection on remote port %d from %s", tcpAddr.Port, tcpAddr.IP.String())
 	if err := s.registerConnection(uint16(tcpAddr.Port)); err != nil {
@@ -342,7 +348,10 @@ func (s *Server) handleConnection(ctx context.Context, netConn net.Conn, port ui
 	defer backendConn.Close()
 
 	log.G(ctx).Println("dial succeeded", backendConn.RemoteAddr().String())
-	if s.lastAddr == backendConn.LocalAddr().String() {
+	s.mu.Lock()
+	loop := s.lastAddr == backendConn.LocalAddr().String()
+	s.mu.Unlock()
+	if loop {
 		log.G(ctx).Warnf("loop detected on %s, disabling redirects", backendConn.LocalAddr().String())
 		if err := s.DisableRedirects(); err != nil {
 			log.G(ctx).WithError(err).Errorf("disabling redirects in loop, closing connection prematurely")
@@ -351,7 +360,9 @@ func (s *Server) handleConnection(ctx context.Context, netConn net.Conn, port ui
 	}
 
 	requestContext, cancel := context.WithTimeout(ctx, s.proxyTimeout)
+	s.mu.Lock()
 	s.proxyCancel = cancel
+	s.mu.Unlock()
 	defer cancel()
 	if err := proxy(requestContext, conn, backendConn); err != nil {
 		log.G(ctx).Errorf("error proxying request: %s", err)
@@ -668,12 +679,17 @@ func FreePort() (int, error) {
 }
 
 func (s *Server) SetKubeletAddr(addr *netip.Addr) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.kubeletAddr = addr
 }
 
 func (s *Server) GetKubeletAddr(isV6 bool) (*netip.Addr, error) {
-	if s.kubeletAddr != nil {
-		return s.kubeletAddr, nil
+	s.mu.Lock()
+	cached := s.kubeletAddr
+	s.mu.Unlock()
+	if cached != nil {
+		return cached, nil
 	}
 
 	mapName := PodKubeletAddrMapv4
@@ -709,7 +725,9 @@ func (s *Server) GetKubeletAddr(isV6 bool) (*netip.Addr, error) {
 		// not learned yet, do not cache so a later lookup can succeed
 		return nil, fmt.Errorf("kubelet addr in map %s is not set yet", mapName)
 	}
+	s.mu.Lock()
 	s.kubeletAddr = &addr
+	s.mu.Unlock()
 	return &addr, nil
 }
 

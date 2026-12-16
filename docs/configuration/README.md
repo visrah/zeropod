@@ -270,9 +270,10 @@ a single instance on k3s 1.36.
 Measured with CNPG 1.31.0, one instance, PostgreSQL 17 on k3s 1.36.7 (cgroup
 v1 VM, 4 vCPU): checkpoint 160 to 300 ms, restore 165 to 223 ms and 208 to 272 ms
 for the first query after wake-up (841 ms once with a cold page cache). A
-checkpoint of a process of another user needs `CAP_SYS_RESOURCE`, which the
-shim has as root on a normal node. If a checkpoint fails because of MPTCP or a
-missing capability, the failure event and the shim log name the cause.
+checkpoint of a process of another user needs `CAP_SYS_RESOURCE` in stock CRIU.
+The patches in `criu/` make CRIU read the limits from `/proc` instead, so it
+also works without the capability. If a checkpoint fails because of MPTCP, the
+failure event and the shim log name the cause.
 
 ### Stop Signal and Stop Timeout
 

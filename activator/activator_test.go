@@ -12,6 +12,7 @@ import (
 	"net/netip"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -144,6 +145,9 @@ func TestActivator(t *testing.T) {
 	wg := sync.WaitGroup{}
 	for name, tc := range tests {
 		t.Run(name, func(t *testing.T) {
+			if tc.ipv6 {
+				skipWithoutIPv6(t)
+			}
 			ctx, cancel := context.WithCancel(context.Background())
 			if tc.connHook == nil {
 				tc.connHook = func(c net.Conn) (net.Conn, bool, error) {
@@ -239,11 +243,10 @@ func startServer(t *testing.T, ctx context.Context, s *Server, port uint16, tc *
 	}))
 
 	once := sync.Once{}
-	loopIterations := 0
+	var loopIterations atomic.Int32
 	s.restoreHook = func() (int, error) {
 		if tc.loopConnection {
-			loopIterations += 1
-			if loopIterations > 10 {
+			if loopIterations.Add(1) > 10 {
 				t.Error("loop detection failed")
 				return 0, fmt.Errorf("loop detection failed")
 			}
@@ -288,4 +291,14 @@ func startServer(t *testing.T, ctx context.Context, s *Server, port uint16, tc *
 	)
 	require.NoError(t, err)
 	assert.NoError(t, s.enableRedirect(port))
+}
+
+// skipWithoutIPv6 skips the test on kernels without IPv6 loopback.
+func skipWithoutIPv6(t *testing.T) {
+	t.Helper()
+	l, err := net.Listen("tcp6", "[::1]:0")
+	if err != nil {
+		t.Skipf("IPv6 loopback not available: %s", err)
+	}
+	_ = l.Close()
 }
