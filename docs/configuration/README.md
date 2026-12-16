@@ -265,7 +265,11 @@ a single instance on k3s 1.36.
   and wakes the pod again right after each scale down.
 * Probes use HTTPS on port 8000. Zeropod answers them while scaled down, see
   [HTTPS probes](#https-probes).
-* Use `instances: 1`. Replicas hold replication connections to the primary.
+* Use `instances: 1`. With a streaming replica neither pod scales down: the
+  replica keeps a permanent connection to the primary (tested with two
+  instances, every idle check found activity under a millisecond ago), so
+  the container never counts as idle. Scale to zero is for single instance
+  clusters.
 
 Measured with CNPG 1.31.0, one instance, PostgreSQL 17 on k3s 1.36.7 (cgroup
 v1 VM, 4 vCPU): checkpoint 160 to 300 ms, restore 165 to 223 ms and 208 to 272 ms
