@@ -308,8 +308,8 @@ because the container can use more CPU than its limit during that window.
 
 Measured with Postgres and a limit of 250m:
 
-* cgroup v1 test node: median warm wake 278 ms without and 228 ms with the
-  boost (5 wakes each, large spread).
+* cgroup v1 test node (k3s 1.36 and 1.37): median warm wake 274 ms without and
+  83 ms with the boost (5 wakes each).
 * cgroup v2 k3s node (containerd config version 2), reported by a user: median
   wake 0.85 s without and 0.39 s with the boost (8 wakes each). We did not run
   this one ourselves.
