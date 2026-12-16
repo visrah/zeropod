@@ -38,13 +38,14 @@ type Server struct {
 	restoreHook     RestoreHook
 	connectTimeout  time.Duration
 	proxyTimeout    time.Duration
-	proxyCancel     context.CancelFunc
+	stopCtx         context.Context // canceled by Stop, ends all proxied connections
+	stopCancel      context.CancelFunc
 	ns              ns.NetNS
 	maps            bpfMaps
 	sandboxPid      int
 	started         bool
 	lastAddr        string
-	mu              sync.Mutex // guards lastAddr, kubeletAddr and proxyCancel
+	mu              sync.Mutex // guards lastAddr, kubeletAddr and proxyTimeout
 	forwardToTarget bool
 	forwardLastConn time.Time
 	targetAddr      string
@@ -58,7 +59,10 @@ type RestoreHook func() (int, error)
 type Option func(s *Server)
 
 func NewServer(ctx context.Context, nn ns.NetNS, connHook ConnHook, restoreHook RestoreHook, opts ...Option) (*Server, error) {
+	stopCtx, stopCancel := context.WithCancel(context.Background())
 	s := &Server{
+		stopCtx:        stopCtx,
+		stopCancel:     stopCancel,
 		quit:           make(chan any),
 		connectTimeout: time.Second * 5,
 		proxyTimeout:   time.Second * 5,
@@ -245,11 +249,8 @@ func (s *Server) listen(ctx context.Context, port uint16) (int, error) {
 func (s *Server) Stop(ctx context.Context) {
 	log.G(ctx).Debug("stopping activator")
 
-	s.mu.Lock()
-	if s.proxyCancel != nil {
-		s.proxyCancel()
-	}
-	s.mu.Unlock()
+	// ends every proxied connection, not only the latest one
+	s.stopCancel()
 
 	for _, l := range s.listeners {
 		if err := l.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
@@ -359,10 +360,8 @@ func (s *Server) handleConnection(ctx context.Context, netConn net.Conn, port ui
 	proxyTimeout := s.proxyTimeout
 	s.mu.Unlock()
 	requestContext, cancel := proxyContext(ctx, proxyTimeout)
-	s.mu.Lock()
-	s.proxyCancel = cancel
-	s.mu.Unlock()
 	defer cancel()
+	defer context.AfterFunc(s.stopCtx, cancel)()
 	if err := proxy(requestContext, conn, backendConn); err != nil {
 		log.G(ctx).Errorf("error proxying request: %s", err)
 	}

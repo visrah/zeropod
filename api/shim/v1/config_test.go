@@ -197,3 +197,13 @@ func TestParseSignal(t *testing.T) {
 		assert.Error(t, err, in)
 	}
 }
+
+func TestNewConfigNegativeProxyTimeout(t *testing.T) {
+	_, err := NewConfig(context.Background(), &specs.Spec{
+		Annotations: map[string]string{
+			PortsAnnotationKey:        "app=8080",
+			ProxyTimeoutAnnotationKey: "-1s",
+		},
+	})
+	require.Error(t, err)
+}

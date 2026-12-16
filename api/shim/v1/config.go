@@ -311,6 +311,9 @@ func NewConfig(ctx context.Context, spec *specs.Spec) (*Config, error) {
 		if err != nil {
 			return nil, err
 		}
+		if proxyTimeout < 0 {
+			return nil, fmt.Errorf("%s must not be negative, use 0s to disable the limit", ProxyTimeoutAnnotationKey)
+		}
 	}
 
 	connectTimeout := defaultConnectTimeout
