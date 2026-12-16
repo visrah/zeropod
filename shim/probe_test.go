@@ -77,6 +77,10 @@ func TestDetectProbe(t *testing.T) {
 			clientFunc:    writeBytes([]byte{0x16, 0x03}),
 			probeDetected: false,
 		},
+		"silent client from kubelet addr (server speaks first)": {
+			clientFunc:    waitForServerBytes,
+			probeDetected: false,
+		},
 		"probe request not from kubelet": {
 			clientFunc:    kubeTCPProbe,
 			probeDetected: false,
@@ -221,4 +225,18 @@ func randomData(size int) ([]byte, error) {
 		return nil, err
 	}
 	return randomData, nil
+}
+
+// waitForServerBytes emulates a MySQL style client: it connects, sends nothing
+// and waits for the server to speak first.
+func waitForServerBytes(t *testing.T, addr string) {
+	conn, err := net.Dial("tcp", addr)
+	if !assert.NoError(t, err) {
+		return
+	}
+	defer conn.Close()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	b := make([]byte, 1)
+	_, err = conn.Read(b)
+	assert.NoError(t, err)
 }

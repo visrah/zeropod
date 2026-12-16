@@ -26,6 +26,13 @@ func (c *Container) detectProbe(ctx context.Context) activator.ConnHook {
 			return netConn, true, nil
 		}
 		conn := newBufferedConn(netConn, c.cfg.ProbeBufferSize)
+		if silentClient(conn) {
+			// Nothing was sent and the client did not close either. Probes
+			// send their request at once or close at once, so this is a real
+			// client waiting for the server to speak first (MySQL, MariaDB).
+			log.G(ctx).Debug("no data from kubelet addr, treating as client")
+			return conn, true, nil
+		}
 		if isTCPProbe(ctx, conn) {
 			log.G(ctx).Debug("detected TCP kube-probe, ignoring connection")
 			return conn, false, nil
@@ -77,6 +84,22 @@ func isKubeletAddr(ctx context.Context, remoteAddr net.Addr, act activator.Activ
 	}
 	log.G(ctx).Debugf("remote addr %s does not match kubelet addr %s", remoteIPAddr, kubeletAddr.Unmap().String())
 	return false
+}
+
+// firstByteTimeout is how long a connection from the kubelet address may stay
+// silent before it is treated as a client. Probes either send their request or
+// close the connection right after connecting.
+const firstByteTimeout = 100 * time.Millisecond
+
+// silentClient reports whether conn stayed silent (no data, no close) for
+// firstByteTimeout. Without this bound a server-speaks-first client connecting
+// from the kubelet address would wait forever and never wake the app.
+func silentClient(conn bufConn) bool {
+	_ = conn.SetReadDeadline(time.Now().Add(firstByteTimeout))
+	_, err := conn.Peek(1)
+	_ = conn.SetReadDeadline(time.Time{})
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
 }
 
 // isTCPProbe detects a TCP probe. It peeks 1 byte into the connection and if it
