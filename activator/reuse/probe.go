@@ -26,6 +26,9 @@ func (act *Activator) listenProbe(port uint16, network activator.Network, lg *li
 	return nil
 }
 
+// probeSlots limits the number of probes handled at the same time.
+var probeSlots = make(chan struct{}, 64)
+
 func (act *Activator) attachProbe(lg *listenerGroup) error {
 	go func() {
 		for {
@@ -44,9 +47,14 @@ func (act *Activator) attachProbe(lg *listenerGroup) error {
 				_ = conn.Close()
 				continue
 			}
-			if err := handleProbe(tcpConn); err != nil {
-				act.log.WithError(err).Error("handling probe")
-			}
+			// handle probes concurrently, a slow client must not block others
+			probeSlots <- struct{}{}
+			go func() {
+				defer func() { <-probeSlots }()
+				if err := handleProbe(tcpConn); err != nil {
+					act.log.WithError(err).Error("handling probe")
+				}
+			}()
 		}
 	}()
 	return act.attachNetListener(lg.probe.ln, probeKey, lg.reuse.Listeners, lg.reuse.SelectOrMigrate, nil)

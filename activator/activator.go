@@ -694,7 +694,11 @@ func (s *Server) GetKubeletAddr(isV6 bool) (*netip.Addr, error) {
 		if err := kubeletAddrMap.Lookup(key, &value); err != nil {
 			return nil, fmt.Errorf("looking up kubelet addr from map %s: %w", mapName, err)
 		}
-		return new(netip.AddrFrom16(value)), nil
+		addr := netip.AddrFrom16(value)
+		if addr.IsUnspecified() {
+			return nil, fmt.Errorf("kubelet addr in map %s is not set yet", mapName)
+		}
+		return &addr, nil
 	}
 	value := [4]byte{}
 	if err := kubeletAddrMap.Lookup(key, &value); err != nil {

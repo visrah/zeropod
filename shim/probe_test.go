@@ -3,11 +3,13 @@ package shim
 import (
 	"context"
 	"crypto/rand"
+	"crypto/tls"
 	"encoding/base64"
 	"net"
 	"net/http"
 	"net/netip"
 	"testing"
+	"time"
 
 	"github.com/laravel/zeropod/activator"
 	v1 "github.com/laravel/zeropod/api/shim/v1"
@@ -63,6 +65,18 @@ func TestDetectProbe(t *testing.T) {
 			clientFunc:    writeRandomTCPData(v1.DefaultProbeBufferSize * 1024),
 			probeDetected: false,
 		},
+		"https kube-probe": {
+			clientFunc:    httpsRequest("kube-probe/1.36", http.StatusOK),
+			probeDetected: true,
+		},
+		"https but not a probe": {
+			clientFunc:    httpsRequest("curl/8", 0),
+			probeDetected: false,
+		},
+		"tls client hello cut short": {
+			clientFunc:    writeBytes([]byte{0x16, 0x03}),
+			probeDetected: false,
+		},
 		"probe request not from kubelet": {
 			clientFunc:    kubeTCPProbe,
 			probeDetected: false,
@@ -103,7 +117,10 @@ func TestDetectProbe(t *testing.T) {
 			assert.Equal(t, !tc.probeDetected, cont)
 
 			<-clientDone
-			assert.NoError(t, newConn.Close())
+			// TLS probes close the conn themselves
+			if err := newConn.Close(); err != nil {
+				assert.ErrorIs(t, err, net.ErrClosed)
+			}
 		})
 	}
 }
@@ -142,6 +159,45 @@ func kubeTCPProbe(t *testing.T, addr string) {
 		return
 	}
 	assert.NoError(t, conn.Close())
+}
+
+// httpsRequest emulates an HTTPS probe. A status of 0 means the request is
+// expected to fail because the server closes the connection.
+func httpsRequest(userAgent string, expectedStatus int) func(t *testing.T, addr string) {
+	return func(t *testing.T, addr string) {
+		req, err := http.NewRequest(http.MethodGet, "https://"+addr, nil)
+		if !assert.NoError(t, err) {
+			return
+		}
+		req.Header.Set("User-Agent", userAgent)
+		c := http.Client{
+			Transport: &http.Transport{
+				TLSClientConfig:   &tls.Config{InsecureSkipVerify: true}, //nolint:gosec
+				DisableKeepAlives: true,
+			},
+		}
+		resp, err := c.Do(req)
+		if expectedStatus == 0 {
+			assert.Error(t, err)
+			return
+		}
+		if assert.NoError(t, err) {
+			assert.Equal(t, expectedStatus, resp.StatusCode)
+		}
+	}
+}
+
+func writeBytes(b []byte) func(t *testing.T, addr string) {
+	return func(t *testing.T, addr string) {
+		conn, err := net.Dial("tcp", addr)
+		if !assert.NoError(t, err) {
+			return
+		}
+		_, err = conn.Write(b)
+		assert.NoError(t, err)
+		time.Sleep(1500 * time.Millisecond)
+		_ = conn.Close()
+	}
 }
 
 func writeRandomTCPData(size int) func(t *testing.T, addr string) {

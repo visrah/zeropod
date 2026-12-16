@@ -16,9 +16,10 @@ func TestServeTLSProbe(t *testing.T) {
 		ua      string
 		status  int
 		wantErr bool
+		noResp  bool
 	}{
 		"kube-probe": {ua: "kube-probe/1.36", status: 200},
-		"other":      {ua: "curl/8", status: 421, wantErr: true},
+		"other":      {ua: "curl/8", wantErr: true, noResp: true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			srv, cli := net.Pipe()
@@ -36,6 +37,12 @@ func TestServeTLSProbe(t *testing.T) {
 			require.NoError(t, err)
 			req.Header.Set("User-Agent", tc.ua)
 			resp, err := c.Do(req)
+			if tc.noResp {
+				require.Error(t, err)
+				cli.Close()
+				assert.ErrorIs(t, <-errCh, ErrNotProbe)
+				return
+			}
 			require.NoError(t, err)
 			_, _ = io.Copy(io.Discard, resp.Body)
 			resp.Body.Close()

@@ -67,10 +67,12 @@ too. Zeropod completes the TLS handshake with a self-signed certificate and
 replies `200` to requests with a `kube-probe/` user agent. Kubelet does not
 verify probe certificates, so this works with applications that serve their
 probes over TLS, for example the instance manager of CloudNativePG on port
-8000. Requests from the kubelet address that are not probes get a
-`421` and do not wake the container, so do not use the kubelet node address
-for real client traffic to such a pod. The probe port must be in the
-[ports map](#ports-map).
+8000. The probe port must be in the [ports map](#ports-map).
+
+A TLS connection from the kubelet address that is not a probe restores the
+container and is closed, the client has to retry. A probe with a custom
+`User-Agent` header is treated the same way, so keep the default user agent on
+HTTPS probes.
 
 ## Annotations
 
@@ -257,12 +259,20 @@ a single instance on k3s 1.36.
 * The instance manager is a Go program that opens an MPTCP socket, which CRIU
   cannot dump (`Unsupported proto 262 for socket`). Set
   `spec.env: [{name: GODEBUG, value: multipathtcp=0}]` on the Cluster.
-* Run the manager without `-status-labels` and `-in-place-scaling`. The
+* Do not enable the zeropod manager flags `-status-labels` and
+  `-in-place-scaling`. The
   operator reconciles on every pod update, polls the instance on port 8000
   and wakes the pod again right after each scale down.
 * Probes use HTTPS on port 8000. Zeropod answers them while scaled down, see
   [HTTPS probes](#https-probes).
 * Use `instances: 1`. Replicas hold replication connections to the primary.
+
+Measured with CNPG 1.31.0, one instance, PostgreSQL 17 on k3s 1.36.7 (cgroup
+v1 VM, 4 vCPU): checkpoint 160 to 300 ms, restore 165 to 223 ms and 208 to 272 ms
+for the first query after wake-up (841 ms once with a cold page cache). A
+checkpoint of a process of another user needs `CAP_SYS_RESOURCE`, which the
+shim has as root on a normal node. If a checkpoint fails because of MPTCP or a
+missing capability, the failure event and the shim log name the cause.
 
 ### Stop Signal and Stop Timeout
 

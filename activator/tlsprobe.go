@@ -16,6 +16,11 @@ import (
 	"time"
 )
 
+// ErrNotProbe is returned by [ServeTLSProbe] if a TLS request was not sent by
+// kube-probe. The connection is closed without a response so a client can
+// retry once the application has been restored.
+var ErrNotProbe = errors.New("tls request is not from kube-probe")
+
 // IsTLSHandshake reports whether b starts like a TLS handshake record, which
 // is how a client hello begins.
 func IsTLSHandshake(b []byte) bool {
@@ -42,9 +47,9 @@ var probeCert = sync.OnceValues(func() (tls.Certificate, error) {
 
 // ServeTLSProbe answers an HTTPS probe of the kubelet on conn. The kubelet does
 // not verify the certificate of a probe target, so a throwaway certificate is
-// enough. The request has to come from kube-probe, anything else is rejected
-// since the TLS session can't be handed over to the application anymore. conn
-// is closed.
+// enough. The request has to come from kube-probe. Anything else gets
+// [ErrNotProbe] and a closed connection, since the TLS session can't be handed
+// over to the application anymore. conn is closed.
 func ServeTLSProbe(conn net.Conn) error {
 	//nolint:errcheck
 	defer conn.Close()
@@ -55,19 +60,26 @@ func ServeTLSProbe(conn net.Conn) error {
 	if err := conn.SetDeadline(time.Now().Add(5 * time.Second)); err != nil {
 		return err
 	}
-	tc := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{cert}})
+	tc := tls.Server(conn, &tls.Config{Certificates: []tls.Certificate{cert}, MinVersion: tls.VersionTLS12})
 	if err := tc.Handshake(); err != nil {
 		return fmt.Errorf("tls handshake: %w", err)
 	}
-	var buf [2048]byte
-	n, err := tc.Read(buf[:])
-	if err != nil && n == 0 {
-		return fmt.Errorf("reading probe request: %w", err)
+	// read until the end of the request header, it may be split over records
+	var buf [4096]byte
+	n := 0
+	for n < len(buf) && !bytes.Contains(buf[:n], []byte("\r\n\r\n")) {
+		m, err := tc.Read(buf[n:])
+		n += m
+		if err != nil {
+			break
+		}
 	}
-	if !bytes.Contains(bytes.ToLower(buf[:n]), []byte("user-agent: kube-probe/")) {
-		_, _ = tc.Write([]byte("HTTP/1.1 421 Misdirected Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n"))
+	if n == 0 {
+		return errors.New("reading probe request: no data")
+	}
+	if !bytes.Contains(bytes.ToLower(buf[:n]), []byte("\r\nuser-agent: kube-probe/")) {
 		_ = tc.Close()
-		return errors.New("tls request on probe path is not from kube-probe")
+		return ErrNotProbe
 	}
 	if _, err := tc.Write([]byte("HTTP/1.1 200 OK\r\nServer: zeropod probe\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")); err != nil {
 		return fmt.Errorf("writing probe response: %w", err)

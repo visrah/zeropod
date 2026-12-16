@@ -224,7 +224,30 @@ func printCriuLogs(ctx context.Context, file string) string {
 		log.G(ctx).Errorf("error reading criu log: %s", err)
 	}
 	log.G(ctx).Errorf("last 20 lines of criu log: %s", lines)
+	if hint := criuFailureHint(file); hint != "" {
+		log.G(ctx).Error(hint)
+		lines += "\n" + hint
+	}
 	return lines
+}
+
+// criuFailureHint looks for well known causes of a failed dump in the whole
+// criu log and returns a short hint on how to fix it.
+func criuFailureHint(file string) string {
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return ""
+	}
+	log := string(b)
+	switch {
+	case strings.Contains(log, "Unsupported proto 262"):
+		return "hint: the application uses MPTCP sockets which CRIU can not dump. " +
+			"For Go programs set GODEBUG=multipathtcp=0 in the container environment."
+	case strings.Contains(log, "Can't get rlimit"):
+		return "hint: criu could not read the rlimits of the container process, " +
+			"the shim needs CAP_SYS_RESOURCE to checkpoint processes of other users."
+	}
+	return ""
 }
 
 func getLastLines(filepath string, num int) (string, error) {

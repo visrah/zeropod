@@ -4,10 +4,12 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"errors"
 	"io"
 	"net"
 	"net/textproto"
 	"strings"
+	"time"
 
 	"github.com/containerd/log"
 	"github.com/laravel/zeropod/activator"
@@ -28,11 +30,17 @@ func (c *Container) detectProbe(ctx context.Context) activator.ConnHook {
 			log.G(ctx).Debug("detected TCP kube-probe, ignoring connection")
 			return conn, false, nil
 		}
-		if head, _ := conn.Peek(3); activator.IsTLSHandshake(head) {
+		if isTLSClientHello(conn) {
 			// HTTPS probe, for example CloudNativePG probes its instance
 			// manager over TLS. Answer it here so the app is not restored.
-			log.G(ctx).Debug("detected TLS kube-probe, responding")
-			if err := activator.ServeTLSProbe(conn); err != nil {
+			err := activator.ServeTLSProbe(conn)
+			if errors.Is(err, activator.ErrNotProbe) {
+				// A real client, restore the app. The conn is already closed,
+				// the client has to retry.
+				log.G(ctx).Debug("TLS request from kubelet addr is not a probe")
+				return conn, true, nil
+			}
+			if err != nil {
 				log.G(ctx).Warnf("responding to TLS kube-probe: %s", err)
 			}
 			return conn, false, nil
@@ -81,6 +89,18 @@ func isKubeletAddr(ctx context.Context, remoteAddr net.Addr, act activator.Activ
 func isTCPProbe(ctx context.Context, conn bufConn) bool {
 	_, err := conn.Peek(1)
 	return err == io.EOF
+}
+
+// isTLSClientHello peeks at the start of conn with a short deadline so a client
+// that sends only a few bytes can not stall the activator.
+func isTLSClientHello(conn bufConn) bool {
+	if b, err := conn.Peek(1); err != nil || b[0] != 0x16 {
+		return false
+	}
+	_ = conn.SetReadDeadline(time.Now().Add(time.Second))
+	head, _ := conn.Peek(3)
+	_ = conn.SetReadDeadline(time.Time{})
+	return activator.IsTLSHandshake(head)
 }
 
 // isHTTPProbe detects an HTTP probe by parsing the request line and headers
