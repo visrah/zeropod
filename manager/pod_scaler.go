@@ -14,6 +14,12 @@ import (
 const (
 	CPUAnnotationKey    = "zeropod.ctrox.dev/cpu-requests"
 	MemoryAnnotationKey = "zeropod.ctrox.dev/memory-requests"
+	// DisableInPlaceScalingAnnotation set to "true" keeps the manager from
+	// resizing the pod's resource requests when its containers scale down and
+	// up. A resize is a pod update, and operators that watch their pods (for
+	// example CloudNativePG) react to it by calling the instance, which wakes
+	// it again right after it scaled down.
+	DisableInPlaceScalingAnnotation = "zeropod.ctrox.dev/disable-in-place-scaling"
 )
 
 var (
@@ -37,6 +43,10 @@ func NewPodScaler(log *slog.Logger) *PodScaler {
 }
 
 func (ps *PodScaler) Handle(ctx context.Context, status *v1.ContainerStatus, pod *corev1.Pod) error {
+	if pod.Annotations[DisableInPlaceScalingAnnotation] == "true" {
+		ps.log.Debug("in-place scaling disabled for pod", "pod", pod.Name, "namespace", pod.Namespace)
+		return nil
+	}
 	return ps.reconcileContainerResources(ctx, pod, status.Name, status.Phase)
 }
 
