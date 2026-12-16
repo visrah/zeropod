@@ -350,7 +350,10 @@ zeropod.ctrox.dev/proxy-timeout: "5s"
 ```
 
 Configures how long to proxy a connection to the container process after it has
-been established. Defaults to `5s` if unset.
+been established. Defaults to `5s` if unset. `0s` disables the limit, the
+connection is then proxied until either side closes it. Use `0s` for databases:
+the connection that wakes the app is proxied by the shim, and with the default it
+is cut after 5 seconds, even in the middle of a transaction.
 
 ### Dry Run
 

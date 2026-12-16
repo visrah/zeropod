@@ -523,9 +523,8 @@ func (c *Container) initActivator(ctx context.Context) error {
 			return err
 		}
 		c.activator = act
-		if c.cfg.ProxyTimeout > 0 {
-			c.activator.SetProxyTimeout(c.cfg.ProxyTimeout)
-		}
+		// zero disables the timeout, the config defaults to 5s when unset
+		c.activator.SetProxyTimeout(c.cfg.ProxyTimeout)
 		if c.cfg.ConnectTimeout > 0 {
 			c.activator.SetConnectTimeout(c.cfg.ConnectTimeout)
 		}

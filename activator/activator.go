@@ -43,7 +43,6 @@ type Server struct {
 	maps            bpfMaps
 	sandboxPid      int
 	started         bool
-	peekBufferSize  int
 	lastAddr        string
 	mu              sync.Mutex // guards lastAddr, kubeletAddr and proxyCancel
 	forwardToTarget bool
@@ -57,12 +56,6 @@ type ConnHook func(net.Conn) (conn net.Conn, cont bool, err error)
 type RestoreHook func() (int, error)
 
 type Option func(s *Server)
-
-func SetTargetAddr(addr string) Option {
-	return func(s *Server) {
-		s.targetAddr = addr
-	}
-}
 
 func NewServer(ctx context.Context, nn ns.NetNS, connHook ConnHook, restoreHook RestoreHook, opts ...Option) (*Server, error) {
 	s := &Server{
@@ -191,16 +184,16 @@ func (s *Server) DisableRedirects() error {
 	return nil
 }
 
+// SetProxyTimeout sets how long a woken connection is proxied. Zero or less
+// proxies it until either side closes.
 func (s *Server) SetProxyTimeout(d time.Duration) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.proxyTimeout = d
 }
 
 func (s *Server) SetConnectTimeout(d time.Duration) {
 	s.connectTimeout = d
-}
-
-func (s *Server) SetPeekBufferSize(size int) {
-	s.peekBufferSize = size
 }
 
 // ForwardToTarget instructs the activator to forward any incoming traffic to
@@ -359,7 +352,13 @@ func (s *Server) handleConnection(ctx context.Context, netConn net.Conn, port ui
 		}
 	}
 
-	requestContext, cancel := context.WithTimeout(ctx, s.proxyTimeout)
+	// A proxy timeout of zero or less means the connection is proxied until
+	// either side closes it, which databases need: the connection that woke
+	// the app may carry a long transaction.
+	s.mu.Lock()
+	proxyTimeout := s.proxyTimeout
+	s.mu.Unlock()
+	requestContext, cancel := proxyContext(ctx, proxyTimeout)
 	s.mu.Lock()
 	s.proxyCancel = cancel
 	s.mu.Unlock()
@@ -369,6 +368,15 @@ func (s *Server) handleConnection(ctx context.Context, netConn net.Conn, port ui
 	}
 
 	log.G(ctx).Println("connection closed", conn.RemoteAddr().String())
+}
+
+// proxyContext returns the context a proxied connection lives in. A timeout of
+// zero or less has no deadline.
+func proxyContext(ctx context.Context, timeout time.Duration) (context.Context, context.CancelFunc) {
+	if timeout > 0 {
+		return context.WithTimeout(ctx, timeout)
+	}
+	return context.WithCancel(ctx)
 }
 
 func (s *Server) connect(ctx context.Context, port uint16, remoteAddr *net.TCPAddr) (net.Conn, error) {

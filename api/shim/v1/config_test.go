@@ -126,6 +126,14 @@ func TestNewConfig(t *testing.T) {
 				assert.Equal(t, time.Second*30, cfg.ProxyTimeout)
 			},
 		},
+		"proxy timeout zero disables the limit": {
+			annotations: map[string]string{
+				ProxyTimeoutAnnotationKey: "0s",
+			},
+			assertCfg: func(t *testing.T, cfg *Config) {
+				assert.Equal(t, time.Duration(0), cfg.ProxyTimeout)
+			},
+		},
 		"proxy timeout default": {
 			annotations: map[string]string{},
 			assertCfg: func(t *testing.T, cfg *Config) {
