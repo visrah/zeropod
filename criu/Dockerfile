@@ -12,7 +12,12 @@ ADD criu/*.patch .
 ARG CRIU_VERSION=v4.2.1
 RUN git checkout $CRIU_VERSION
 RUN git apply *.patch
-RUN make -j $(nproc)
+# CRIU only keeps its kernel feature cache on a tmpfs. The default location is
+# /run, which is not a tmpfs on every node. Without the cache every dump and
+# restore re-probes the kernel, which cost 30 ms per wake in our tests. /dev/shm
+# is a tmpfs on every node; if it is not, CRIU just skips the cache.
+ARG CRIU_RUNDIR=/dev/shm
+RUN make -j $(nproc) RUNDIR=$CRIU_RUNDIR
 
 # copy all libraries that criu needs except libc as replacing libc is not that
 # straight-forward.

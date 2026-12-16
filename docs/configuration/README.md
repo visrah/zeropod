@@ -487,3 +487,24 @@ document](../architecture/reuseport.md) for more details on how this works.
 
 * **`-reuseport-activator`** (default `false`, component `installer`): Enables
   the new reuseport activator.
+
+### CRIU kernel feature cache
+
+CRIU probes the kernel on every dump and restore unless it can load a cache
+file, and it only writes that cache to a tmpfs. The image builds CRIU with
+`RUNDIR=/dev/shm` for this reason (`CRIU_RUNDIR` build argument). On a test node
+where `/run` was ext4, this took the CRIU part of a MariaDB wake from 95-112 ms
+to 67-79 ms, and the first reply from 122-135 ms to 91-106 ms. If your nodes
+already have a tmpfs `/run`, the cache already works there and this changes
+nothing. Check with `ls /run/criu.kdat` on a node that has woken a container.
+
+### Compressed snapshots (experimental)
+
+Newer CRIU (the development branch, after 4.2.1) can compress memory pages with
+LZ4 (`compress` in `/etc/criu/default.conf`) and skips pages that are all zeros.
+Database memory is mostly zeros. On a test node a MariaDB snapshot went from
+91 MiB to 3 MiB. Warm wakes did not change. Cold wakes (image not in page cache)
+of MySQL improved from 252/255/418 ms to 213/215/195 ms. It needs a CRIU build
+from the development branch with `liblz4-dev`, and our `socket-uid` and
+`rpc-ps-address` patches are already part of that branch. It is not enabled by
+default because it is a development branch and has not had a long soak test.
