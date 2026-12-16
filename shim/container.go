@@ -138,6 +138,10 @@ func (c *Container) Register(ctx context.Context, container *runc.Container) err
 	} else {
 		c.setPhaseNotify(v1.ContainerPhase_RUNNING, 0)
 	}
+	if err := ensureRootOnlyDir(KdatDir); err != nil {
+		// not fatal: without the directory CRIU just skips its cache
+		log.G(ctx).Warnf("preparing criu cache dir: %s", err)
+	}
 	if err := c.initActivator(ctx); err != nil {
 		log.G(ctx).Warnf("activator init failed, disabling scale down: %s", err)
 		c.cfg.ScaleDownDuration = 0

@@ -1,5 +1,5 @@
 diff --git a/criu/seize.c b/criu/seize.c
-index d0cf7b3..3620357 100644
+index d0cf7b3..52baebb 100644
 --- a/criu/seize.c
 +++ b/criu/seize.c
 @@ -572,7 +572,7 @@ static int freeze_processes(void)
@@ -11,3 +11,17 @@ index d0cf7b3..3620357 100644
  	/* Since opts.timeout is in seconds, multiply it by 1000 to convert to milliseconds. */
  	unsigned long nr_attempts = (opts.timeout * 1000) / step_ms;
  	unsigned long i = 0;
+@@ -625,8 +625,11 @@ static int freeze_processes(void)
+ 			if (state == FROZEN || i++ == nr_attempts || alarm_timeouted())
+ 				break;
+ 
+-			if (!cgroup_v2)
+-				cgroupv1_freezer_kludges(fd, i, &req);
++			/* The kludges count in 100ms steps, keep their timing. */
++			if (!cgroup_v2 && i % 20 == 0) {
++				const struct timespec kreq = { .tv_nsec = 100 * 1000000 };
++				cgroupv1_freezer_kludges(fd, i / 20, &kreq);
++			}
+ 
+ 			nanosleep(&req, NULL);
+ 		}
