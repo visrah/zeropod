@@ -259,10 +259,15 @@ a single instance on k3s 1.36.
 * The instance manager is a Go program that opens an MPTCP socket, which CRIU
   cannot dump (`Unsupported proto 262 for socket`). Set
   `spec.env: [{name: GODEBUG, value: multipathtcp=0}]` on the Cluster.
-* Do not enable the zeropod manager flags `-status-labels` and
-  `-in-place-scaling`. The
-  operator reconciles on every pod update, polls the instance on port 8000
-  and wakes the pod again right after each scale down.
+* The operator reconciles on every pod update, polls the instance on port 8000
+  and wakes the pod again right after each scale down. Two manager features
+  produce pod updates: status labels and in-place resource scaling. Put
+  `zeropod.ctrox.dev/disable-status-labels: "true"` and
+  `zeropod.ctrox.dev/disable-in-place-scaling: "true"` under
+  `spec.inheritedMetadata.annotations`. The tradeoff: with in-place scaling
+  disabled the pod's resource requests do not drop while it sleeps. Without
+  the second annotation, a Cluster that sets resources flaps between asleep
+  and awake (tested).
 * Probes use HTTPS on port 8000. Zeropod answers them while scaled down, see
   [HTTPS probes](#https-probes).
 * Use `instances: 1`. With a streaming replica neither pod scales down: the
