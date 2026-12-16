@@ -61,6 +61,13 @@ var (
 	capacitySystemMemory         = flag.Bool("capacity-system-memory", false, "use system memory instead of pod requests for capacity tracking")
 	denyDeletionRestore          = flag.Bool("deny-deletion-restore", false, "deny restoring containers of pods that are being deleted")
 
+	snapshotGC = flag.Bool("snapshot-gc", false,
+		"remove orphaned snapshot dirs of containers that no longer exist in containerd")
+	snapshotGCDryRun   = flag.Bool("snapshot-gc-dry-run", false, "only log what snapshot-gc would remove")
+	snapshotGCGrace    = flag.Duration("snapshot-gc-grace", manager.DefaultSnapshotGCGrace, "minimum time a snapshot dir must be unmodified before snapshot-gc may remove it")
+	snapshotGCInterval = flag.Duration("snapshot-gc-interval", manager.DefaultSnapshotGCInterval, "interval between snapshot-gc runs")
+	containerdAddr     = flag.String("containerd-address", "/run/containerd/containerd.sock", "containerd socket used by snapshot-gc (/run/k3s/containerd/containerd.sock on k3s)")
+
 	version   = ""
 	revision  = ""
 	goVersion = goruntime.Version()
@@ -208,6 +215,17 @@ func main() {
 		os.Exit(1)
 	}
 	go nodeServer.Start(ctx)
+
+	if *snapshotGC {
+		gc := &manager.SnapshotGC{
+			Root:   nodev1.ImagePath(""),
+			Lister: manager.ContainerdLister{Address: *containerdAddr},
+			Grace:  *snapshotGCGrace,
+			DryRun: *snapshotGCDryRun,
+			Log:    log,
+		}
+		go gc.Run(ctx, *snapshotGCInterval)
+	}
 
 	if err := manager.NewPodController(
 		ctx, mgr, log,
