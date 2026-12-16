@@ -71,3 +71,21 @@ func TestPodLabeller(t *testing.T) {
 		})
 	}
 }
+
+func TestPodLabellerDisabledByAnnotation(t *testing.T) {
+	pod := newPod(nil)
+	pod.SetAnnotations(map[string]string{DisableStatusLabelsAnnotation: "true"})
+	pod.SetLabels(map[string]string{"existing": "label"})
+
+	assert.NoError(t, NewPodLabeller(slog.Default()).Handle(
+		context.Background(),
+		&v1.ContainerStatus{
+			Name:         pod.Spec.Containers[0].Name,
+			PodName:      pod.Name,
+			PodNamespace: pod.Namespace,
+			Phase:        v1.ContainerPhase_SCALED_DOWN,
+		},
+		pod,
+	))
+	assert.Equal(t, map[string]string{"existing": "label"}, pod.GetLabels())
+}

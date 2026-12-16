@@ -17,6 +17,10 @@ type PodLabeller struct {
 	log *slog.Logger
 }
 
+// DisableStatusLabelsAnnotation can be set to "true" on a pod to skip the
+// status labels for it even if the manager runs with -status-labels.
+const DisableStatusLabelsAnnotation = "zeropod.ctrox.dev/disable-status-labels"
+
 func NewPodLabeller(log *slog.Logger) *PodLabeller {
 	log = log.With("component", "podlabeller")
 	log.Info("init")
@@ -27,6 +31,12 @@ func (pl *PodLabeller) Handle(ctx context.Context, status *v1.ContainerStatus, p
 	clog := pl.log.With("container", status.Name, "pod", status.PodName,
 		"namespace", status.PodNamespace, "phase", status.Phase.String(),
 		"duration", status.EventDuration.AsDuration().String())
+	if pod.Annotations[DisableStatusLabelsAnnotation] == "true" {
+		// Controllers that reconcile on every pod update, like the
+		// CloudNativePG operator, would wake the container on each label
+		// change. The status is still available as event.
+		return nil
+	}
 	switch status.Phase {
 	case v1.ContainerPhase_RUNNING, v1.ContainerPhase_SCALED_DOWN:
 		clog.Info("status event")
