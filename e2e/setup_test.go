@@ -62,8 +62,8 @@ import (
 )
 
 const (
-	installerImage      = "docker.io/laravelphp/zeropod-installer:dev"
-	managerImage        = "docker.io/laravelphp/zeropod-manager:dev"
+	installerImage      = "ghcr.io/visrah/zeropod-installer:dev"
+	managerImage        = "ghcr.io/visrah/zeropod-manager:dev"
 	installerDockerfile = "../cmd/installer/Dockerfile"
 	managerDockerfile   = "../cmd/manager/Dockerfile"
 	kustomizeDir        = "../config/kind"
@@ -576,7 +576,7 @@ func freezerDeployment(name, namespace string, memoryMiB int, opts ...podOption)
 					RuntimeClassName: new(v1.RuntimeClassName),
 					Containers: []corev1.Container{{
 						Name:            "freezer",
-						Image:           "docker.io/laravelphp/zeropod-freezer",
+						Image:           "ghcr.io/visrah/zeropod-freezer",
 						ImagePullPolicy: corev1.PullIfNotPresent,
 						Command:         []string{"/freezer"},
 						Args:            []string{"-memory", strconv.Itoa(memoryMiB)},

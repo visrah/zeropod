@@ -17,7 +17,7 @@ spec:
     spec:
       runtimeClassName: zeropod
       containers:
-        - image: docker.io/laravelphp/zeropod-freezer:latest
+        - image: ghcr.io/visrah/zeropod-freezer:latest
           name: freezer
           args: ["-memory", "128"]
           imagePullPolicy: IfNotPresent

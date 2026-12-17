@@ -10,10 +10,10 @@ components:
   - ../reuseport-activator
 images:
   - name: manager
-    newName: docker.io/laravelphp/zeropod-manager
+    newName: ghcr.io/visrah/zeropod-manager
     newTag: dev
   - name: installer
-    newName: docker.io/laravelphp/zeropod-installer
+    newName: ghcr.io/visrah/zeropod-installer
     newTag: dev
 patches:
   - patch: |-
