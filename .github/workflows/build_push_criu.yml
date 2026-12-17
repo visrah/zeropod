@@ -11,7 +11,7 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAMESPACE: visrah
   CRIU_IMAGE_NAME: zeropod-criu
-  CRIU_VERSION: v4.2.1
+  CRIU_TAG: v4.2.1-visrah.1
 
 jobs:
   push_to_registry:
@@ -49,5 +49,5 @@ jobs:
           file: ./criu/Dockerfile
           platforms: linux/amd64,linux/arm64
           push: true
-          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ env.CRIU_IMAGE_NAME }}:${{env.CRIU_VERSION}}
+          tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ env.CRIU_IMAGE_NAME }}:${{env.CRIU_TAG}}
           labels: ${{ steps.meta_criu.outputs.labels }}

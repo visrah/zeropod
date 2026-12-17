@@ -12,6 +12,9 @@ WORKDIR /workspace
 # plus those patches instead:
 #   --build-arg CRIU_REPO=https://github.com/checkpoint-restore/criu.git
 #   --build-arg CRIU_REF=v4.2.1 --build-arg CRIU_PATCHES=true
+# When the pinned commit changes, bump the image tag (CRIU_TAG in the Makefile and
+# the workflows, the installer and manager defaults and config/production). A test
+# in cmd/installer checks that they all agree.
 ARG CRIU_REPO=https://github.com/visrah/criu.git
 ARG CRIU_REF=370055b76277614d1d0e3ded9ea23569b4582417
 ARG CRIU_PATCHES=false

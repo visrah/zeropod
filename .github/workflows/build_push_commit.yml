@@ -11,7 +11,7 @@ env:
   INSTALLER_IMAGE_NAME: zeropod-installer
   MANAGER_IMAGE_NAME: zeropod-manager
   CRIU_IMAGE_NAME: zeropod-criu
-  CRIU_VERSION: v4.2.1
+  CRIU_TAG: v4.2.1-visrah.1
 
 jobs:
   push_to_registry:
@@ -72,4 +72,4 @@ jobs:
           tags: ${{ steps.meta_manager.outputs.tags }}
           labels: ${{ steps.meta_manager.outputs.labels }}
           build-args: |
-            CRIU_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ env.CRIU_IMAGE_NAME }}:${{ env.CRIU_VERSION }}
+            CRIU_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ env.CRIU_IMAGE_NAME }}:${{ env.CRIU_TAG }}
