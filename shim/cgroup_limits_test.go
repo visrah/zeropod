@@ -18,6 +18,7 @@ func fakeCgroup(t *testing.T, procCgroup string) (cgroupLimiter, string) {
 	require.NoError(t, os.WriteFile(filepath.Join(l.proc, "42", "cgroup"), []byte(procCgroup), 0o644))
 	dir := filepath.Join(l.sysfs, "kubepods.slice", "cri-containerd-abc.scope")
 	require.NoError(t, os.MkdirAll(dir, 0o755))
+	require.NoError(t, os.WriteFile(filepath.Join(l.sysfs, "cgroup.controllers"), []byte("cpu memory\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "cpu.max"), []byte("max 100000\n"), 0o644))
 	require.NoError(t, os.WriteFile(filepath.Join(dir, "memory.high"), []byte("max\n"), 0o644))
 	return l, dir
@@ -64,4 +65,13 @@ func TestCPUUsageUsecV1(t *testing.T) {
 	got, err := l.cpuUsageUsec(42)
 	require.NoError(t, err)
 	assert.Equal(t, uint64(2500000), got)
+}
+
+// On a cgroup v1 or hybrid node every process has a "0::/" line, but the
+// v2 hierarchy is not what sysfs points at. It must not be taken for v2.
+func TestCgroupDirHybridIsNotV2(t *testing.T) {
+	l, _ := fakeCgroup(t, "10:cpu,cpuacct:/kubepods/x\n0::/\n")
+	require.NoError(t, os.Remove(filepath.Join(l.sysfs, "cgroup.controllers")))
+	_, err := l.cgroupDir(42)
+	assert.ErrorIs(t, err, errNotCgroupV2)
 }

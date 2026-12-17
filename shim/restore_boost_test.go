@@ -38,6 +38,7 @@ func TestRestoreCPUBoost(t *testing.T) {
 			var podLimit, podOrig, ctrFile string
 			var old cpuLimit
 			if v2 {
+				writeFile(t, filepath.Join(sysfs, "cgroup.controllers"), "cpu memory\n")
 				writeFile(t, filepath.Join(proc, "11", "cgroup"), "0::"+rel+"\n")
 				old = cpuLimit{dir: filepath.Join(sysfs, rel), v2: true}
 				podLimit = filepath.Join(sysfs, "kubepods/burstable/pod1/cpu.max")

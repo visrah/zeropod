@@ -27,6 +27,12 @@ func newCgroupLimiter() cgroupLimiter {
 }
 
 func (l cgroupLimiter) cgroupDir(pid int) (string, error) {
+	// On a cgroup v1 or hybrid node every process also has a "0::/" line,
+	// but the cgroup v2 hierarchy is not mounted at sysfs. Only a pure v2 node
+	// has cgroup.controllers at the root.
+	if _, err := os.Stat(filepath.Join(l.sysfs, "cgroup.controllers")); err != nil {
+		return "", errNotCgroupV2
+	}
 	f, err := os.Open(filepath.Join(l.proc, strconv.Itoa(pid), "cgroup"))
 	if err != nil {
 		return "", err
