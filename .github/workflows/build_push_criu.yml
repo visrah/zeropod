@@ -51,4 +51,3 @@ jobs:
           push: true
           tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ env.CRIU_IMAGE_NAME }}:${{env.CRIU_VERSION}}
           labels: ${{ steps.meta_criu.outputs.labels }}
-          build-args: CRIU_VERSION=${{ env.CRIU_VERSION }}

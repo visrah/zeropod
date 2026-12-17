@@ -56,7 +56,6 @@ jobs:
           platforms: linux/amd64,linux/arm64
           push: true
           tags: ${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ env.CRIU_IMAGE_NAME }}:${{ github.ref_name }}
-          build-args: CRIU_VERSION=${{ env.CRIU_VERSION }}
 
       - name: Build and push installer
         uses: docker/build-push-action@v4.2.1

@@ -42,7 +42,7 @@ logs:
 	docker exec kind-worker journalctl -fu containerd & docker exec kind-worker2 journalctl -fu containerd
 
 build-criu:
-	docker buildx build --push --platform $(PLATFORMS) --build-arg CRIU_VERSION=$(CRIU_VERSION) -t $(CRIU_IMAGE) -f criu/Dockerfile .
+	docker buildx build --push --platform $(PLATFORMS) -t $(CRIU_IMAGE) -f criu/Dockerfile .
 
 build-installer:
 	docker build --load -t $(INSTALLER_IMAGE) -f cmd/installer/Dockerfile .

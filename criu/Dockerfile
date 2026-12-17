@@ -3,15 +3,23 @@ RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-ins
     git build-essential libprotobuf-dev libprotobuf-c-dev \
     protobuf-c-compiler protobuf-compiler python3-protobuf \
     libcap-dev libnl-3-dev libnet-dev pkg-config curl ca-certificates \
-    gnutls-dev uuid-dev
+    gnutls-dev uuid-dev liblz4-dev
 
 WORKDIR /workspace
-RUN git clone https://github.com/checkpoint-restore/criu.git
+# By default CRIU is built from our fork at a pinned commit. The fork already
+# contains everything in criu/*.patch (some of them in the form that went into
+# upstream) and is the place for further CRIU work. To build stock upstream
+# plus those patches instead:
+#   --build-arg CRIU_REPO=https://github.com/checkpoint-restore/criu.git
+#   --build-arg CRIU_REF=v4.2.1 --build-arg CRIU_PATCHES=true
+ARG CRIU_REPO=https://github.com/visrah/criu.git
+ARG CRIU_REF=370055b76277614d1d0e3ded9ea23569b4582417
+ARG CRIU_PATCHES=false
+RUN git clone $CRIU_REPO criu
 WORKDIR /workspace/criu
-ADD criu/*.patch .
-ARG CRIU_VERSION=v4.2.1
-RUN git checkout $CRIU_VERSION
-RUN git apply *.patch
+ADD criu/*.patch /workspace/patches/
+RUN git checkout $CRIU_REF
+RUN if [ "$CRIU_PATCHES" = "true" ]; then git apply /workspace/patches/*.patch; fi
 # CRIU only keeps its kernel feature cache on a tmpfs. The default location is
 # /run, which is not a tmpfs on every node. Without the cache every dump and
 # restore re-probes the kernel, which cost 30 ms per wake in our tests. /dev/shm
