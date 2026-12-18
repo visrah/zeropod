@@ -150,7 +150,7 @@ func (w *wrapper) Create(ctx context.Context, r *taskAPI.CreateTaskRequest) (_ *
 	}
 
 	w.setZeropodContainer(r.ID, zeropodContainer)
-	zeropodContainer.RegisterPreRestore(func() zshim.HandleStartedFunc {
+	zeropodContainer.RegisterPreRestore(func() (zshim.HandleStartedFunc, func()) {
 		return w.preRestore()
 	})
 
@@ -455,7 +455,7 @@ func (w *wrapper) processExits() {
 func (w *wrapper) handleExit(e runcC.Exit, cps []containerProcess) {
 	preventExit := false
 	for _, cp := range cps {
-		if w.preventExit(cp) {
+		if w.preventExit(cp, e.Status) {
 			preventExit = true
 		}
 	}
@@ -474,7 +474,7 @@ func (w *wrapper) handleExit(e runcC.Exit, cps []containerProcess) {
 	w.ec <- e
 }
 
-func (w *wrapper) preventExit(cp containerProcess) bool {
+func (w *wrapper) preventExit(cp containerProcess, status int) bool {
 	zeropodContainer, ok := w.getZeropodContainer(cp.Container.ID)
 	if ok {
 		zeropodContainer.CheckpointRestore.Lock()
@@ -499,7 +499,9 @@ func (w *wrapper) preventExit(cp containerProcess) bool {
 
 		if initial != nil && (cp.Process.ID() == initial.ID() ||
 			(current != nil && cp.Process.ID() == current.ID())) {
-			initial.SetExited(0)
+			// containerd waits on the initial process. Hand it the real exit
+			// status so a crash is not reported as a clean exit.
+			initial.SetExited(status)
 		}
 	}
 
@@ -508,12 +510,16 @@ func (w *wrapper) preventExit(cp containerProcess) bool {
 
 // preRestore should be called before restoring as it calls preStart in the
 // task service to get the handleStarted closure.
-func (w *wrapper) preRestore() zshim.HandleStartedFunc {
+//
+// The returned cleanup has to be called after the restore, once handleStarted
+// has been called (or the restore failed). Calling it earlier drops the exit
+// subscription, so an exit of the restored process before handleStarted would
+// be lost and containerd would keep the dead container as running.
+func (w *wrapper) preRestore() (zshim.HandleStartedFunc, func()) {
 	w.lifecycleMu.Lock()
 	handleStarted, cleanup := w.preStart(nil)
 	w.lifecycleMu.Unlock()
-	defer cleanup()
-	return handleStarted
+	return handleStarted, cleanup
 }
 
 // postRestore replaces the container in the task service. This is important
@@ -529,6 +535,18 @@ func (w *wrapper) postRestore(container *runc.Container, handleStarted zshim.Han
 
 	if handleStarted != nil {
 		handleStarted(container, p)
+	}
+
+	// If the restored process exited before handleStarted ran, the exit was
+	// handed to the new process object only. containerd is waiting on the
+	// initial process though, so it has to learn about the exit here, else it
+	// keeps the dead container as running forever.
+	if p != nil && !p.ExitedAt().IsZero() {
+		if zc, ok := w.getZeropodContainer(container.ID); ok {
+			if initial := zc.InitialProcess(); initial != nil && initial != p {
+				initial.SetExited(p.ExitStatus())
+			}
+		}
 	}
 }
 

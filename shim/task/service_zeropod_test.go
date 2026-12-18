@@ -23,7 +23,7 @@ func TestPreventExitBeforeRegistration(t *testing.T) {
 		},
 	}
 
-	if w.preventExit(cp) {
+	if w.preventExit(cp, 0) {
 		t.Fatal("exit before registration must reach the task service")
 	}
 }

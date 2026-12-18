@@ -74,7 +74,7 @@ type Container struct {
 	drainTimer       *time.Timer
 	drainStartTime   time.Time
 	platform         stdio.Platform
-	preRestore       func() HandleStartedFunc
+	preRestore       func() (HandleStartedFunc, func())
 	postRestore      func(*runc.Container, HandleStartedFunc)
 	events           chan *v1.ContainerStatus
 	evacuation       sync.Once
@@ -496,7 +496,10 @@ func (c *Container) Process() process.Process {
 	return c.process
 }
 
-func (c *Container) RegisterPreRestore(f func() HandleStartedFunc) {
+// RegisterPreRestore registers f, which is called before a restore. The
+// returned cleanup func has to be called once the restore is done, as it ends
+// the exit subscription that catches exits of the restored process.
+func (c *Container) RegisterPreRestore(f func() (HandleStartedFunc, func())) {
 	c.preRestore = f
 }
 
