@@ -15,31 +15,44 @@ import (
 	"github.com/klauspost/compress/zstd"
 	imagev1 "github.com/laravel/zeropod/api/image/v1"
 	nodev1 "github.com/laravel/zeropod/api/node/v1"
+	"github.com/laravel/zeropod/manager/nodekey"
 	"github.com/mholt/archives"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/peer"
+	"google.golang.org/grpc/status"
 )
 
 var imageIDRegexp = regexp.MustCompile("^[A-Fa-f0-9]{64}$")
 
+// Authorizer decides if the client presenting a certificate with a key
+// matching peerPin is allowed to pull imageID.
+type Authorizer func(ctx context.Context, peerPin, imageID string) error
+
 // ImageService serves checkpoint images over gRPC.
 type ImageService struct {
 	imagev1.UnimplementedImageServiceServer
-	log      *slog.Logger
-	grpc     *grpc.Server
-	listener net.Listener
+	log       *slog.Logger
+	grpc      *grpc.Server
+	listener  net.Listener
+	authorize Authorizer
 }
 
-func NewImageService(log *slog.Logger, tlsConfig *tls.Config, nodeName, addr string) (*ImageService, error) {
+func NewImageService(log *slog.Logger, tlsConfig *tls.Config, nodeName, addr string, authorize Authorizer) (*ImageService, error) {
+	if authorize == nil {
+		return nil, fmt.Errorf("image service requires an authorizer")
+	}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("creating net listener: %w", err)
 	}
 
 	is := &ImageService{
-		log:      log.With("node", nodeName),
-		grpc:     grpc.NewServer(grpc.Creds(credentials.NewTLS(tlsConfig))),
-		listener: listener,
+		log:       log.With("node", nodeName),
+		grpc:      grpc.NewServer(grpc.Creds(credentials.NewTLS(tlsConfig))),
+		listener:  listener,
+		authorize: authorize,
 	}
 	imagev1.RegisterImageServiceServer(is.grpc, is)
 
@@ -75,6 +88,16 @@ func (is *ImageService) PullImage(req *imagev1.PullImageRequest, imageStream grp
 	if !imageIDRegexp.MatchString(req.ImageId) {
 		log.Error("requested image_id is invalid")
 		return fmt.Errorf("invalid image_id requested: %s", req.ImageId)
+	}
+
+	peerPin, err := peerPin(ctx)
+	if err != nil {
+		log.Warn("unauthenticated pull request", "error", err)
+		return status.Error(codes.Unauthenticated, err.Error())
+	}
+	if err := is.authorize(ctx, peerPin, req.ImageId); err != nil {
+		log.Warn("denied pull request", "peer_key", peerPin, "error", err)
+		return status.Errorf(codes.PermissionDenied, "not allowed to pull image %s", req.ImageId)
 	}
 
 	files, err := filesToArchive(ctx, log, req)
@@ -147,4 +170,16 @@ func filesToArchive(ctx context.Context, log *slog.Logger, req *imagev1.PullImag
 		toArchive = append(toArchive, f)
 	}
 	return toArchive, nil
+}
+
+func peerPin(ctx context.Context) (string, error) {
+	p, ok := peer.FromContext(ctx)
+	if !ok {
+		return "", fmt.Errorf("no peer found in context")
+	}
+	tlsInfo, ok := p.AuthInfo.(credentials.TLSInfo)
+	if !ok {
+		return "", fmt.Errorf("peer did not connect over TLS")
+	}
+	return nodekey.PeerPin(tlsInfo.State)
 }

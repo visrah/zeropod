@@ -1,2 +1,7 @@
 containerd-shim-zeropod-v2
 *.log
+
+# build outputs
+/installer
+/manager
+/shim

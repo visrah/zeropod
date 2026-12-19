@@ -15,10 +15,12 @@ import (
 	goruntime "runtime"
 	"runtime/debug"
 	"syscall"
+	"time"
 
 	"github.com/laravel/zeropod/activator"
 	nodev1 "github.com/laravel/zeropod/api/node/v1"
 	v1 "github.com/laravel/zeropod/api/runtime/v1"
+	shimv1 "github.com/laravel/zeropod/api/shim/v1"
 	"github.com/laravel/zeropod/manager"
 	"github.com/laravel/zeropod/manager/capacity"
 	"github.com/laravel/zeropod/manager/node"
@@ -26,6 +28,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/fields"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/cache"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -59,6 +62,7 @@ var (
 	capacityEvictionThresholdCPU = flag.Float64("capacity-eviction-threshold-cpu", 1.0, "the threshold for cpu when capacity eviction starts. Overrides generic threshold.")
 	capacityEvictionThresholdMem = flag.Float64("capacity-eviction-threshold-memory", 1.0, "the threshold for memory when capacity eviction starts. Overrides generic threshold.")
 	capacitySystemMemory         = flag.Bool("capacity-system-memory", false, "use system memory instead of pod requests for capacity tracking")
+	capacityReservationTTL       = flag.Duration("capacity-restore-reservation-ttl", 3*time.Second, "how long the memory of an admitted restore is added to the system memory usage before it is expected to show up in it.")
 	denyDeletionRestore          = flag.Bool("deny-deletion-restore", false, "deny restoring containers of pods that are being deleted")
 
 	snapshotGC = flag.Bool("snapshot-gc", false,
@@ -190,31 +194,13 @@ func main() {
 	trackerOpts := []capacity.TrackerOption{
 		capacity.CPUThreshold(cpuThreshold),
 		capacity.MemoryThreshold(memoryThreshold),
+		capacity.ReservationTTL(*capacityReservationTTL),
 	}
 	if *capacitySystemMemory {
 		cap = capacity.NewSystemMemoryTracker(registry, nodeName, trackerOpts...)
 	} else {
 		cap = capacity.NewNodeTracker(registry, nodeName, trackerOpts...)
 	}
-	nodeServer, err := node.NewServer(
-		*nodeServerAddr,
-		mgr.GetClient(),
-		log,
-		node.ServerTimeouts(node.Timeouts{
-			PagesTransfer:    *pagesTransferTimeout,
-			MigrationServers: *migrationServersTimeout,
-			MigrationClaim:   *migrationClaimTimeout,
-			MigrationReady:   *migrationReadyTimeout,
-			EvictionTimeout:  *capacityEvictionTimeout,
-		}),
-		node.CapacityTracker(cap),
-		node.DenyDeletionRestore(*denyDeletionRestore),
-	)
-	if err != nil {
-		log.Error("creating node server", "err", err)
-		os.Exit(1)
-	}
-	go nodeServer.Start(ctx)
 
 	if *snapshotGC {
 		gc := &manager.SnapshotGC{
@@ -246,6 +232,33 @@ func main() {
 			os.Exit(1)
 		}
 	}()
+
+	// the node server publishes the node key through the cached client, so
+	// the cache has to be running first.
+	if !mgr.GetCache().WaitForCacheSync(ctx) {
+		log.Error("waiting for cache sync")
+		os.Exit(1)
+	}
+
+	nodeServer, err := node.NewServer(
+		*nodeServerAddr,
+		mgr.GetClient(),
+		log,
+		node.ServerTimeouts(node.Timeouts{
+			PagesTransfer:    *pagesTransferTimeout,
+			MigrationServers: *migrationServersTimeout,
+			MigrationClaim:   *migrationClaimTimeout,
+			MigrationReady:   *migrationReadyTimeout,
+			EvictionTimeout:  *capacityEvictionTimeout,
+		}),
+		node.CapacityTracker(cap),
+		node.DenyDeletionRestore(*denyDeletionRestore),
+	)
+	if err != nil {
+		log.Error("creating node server", "err", err)
+		os.Exit(1)
+	}
+	go nodeServer.Start(ctx)
 
 	<-ctx.Done()
 	log.Info("stopping manager")
@@ -279,10 +292,21 @@ func newControllerManager(nodeName string) (ctrlmanager.Manager, error) {
 						"spec.nodeName": nodeName,
 					}),
 				},
+				// all zeropod nodes are cached as we need the published keys
+				// of the other nodes during migrations. The images in the
+				// status are by far the largest part of a node, so we drop
+				// them along with the managed fields.
 				&corev1.Node{}: cache.ByObject{
-					Field: fields.SelectorFromSet(fields.Set{
-						"metadata.name": nodeName,
+					Label: labels.SelectorFromSet(labels.Set{
+						shimv1.NodeLabel: "true",
 					}),
+					Transform: func(obj any) (any, error) {
+						if node, ok := obj.(*corev1.Node); ok {
+							node.ManagedFields = nil
+							node.Status.Images = nil
+						}
+						return obj, nil
+					},
 				},
 			},
 		},

@@ -23,6 +23,7 @@ import (
 	"github.com/laravel/zeropod/manager"
 	"github.com/laravel/zeropod/manager/capacity"
 	"github.com/laravel/zeropod/manager/image"
+	"github.com/laravel/zeropod/manager/nodekey"
 	corev1 "k8s.io/api/core/v1"
 	kerrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -43,11 +44,13 @@ const (
 	CriuBin            = "/bin/criu"
 	caCertFile         = "/tls/ca.crt"
 	caKeyFile          = "/tls/ca.key"
+	caBundleFile       = "/tls/ca-bundle.crt"
 )
 
 var (
 	ErrLiveMigrationNotSupported = errors.New("live migration is not supported on this node")
 	errEmptyRequests             = errors.New("container has empty requests")
+	errMigrationFailed           = errors.New("migration is set to failed")
 )
 
 func nodeSocketAddress() string {
@@ -116,15 +119,38 @@ func NewServer(addr string, kube client.Client, log *slog.Logger, opts ...Server
 		return nil, fmt.Errorf("could not find node name, env NODE_NAME is not set")
 	}
 
-	tlsConfig, err := initTLS(host)
+	tlsConfig, pin, err := initTLS(host)
 	if err != nil {
 		return nil, fmt.Errorf("initializing TLS certificates: %w", err)
 	}
 
-	imageService, err := image.NewImageService(log, tlsConfig, nodeName, addr)
+	ns := &nodeService{
+		kube:          kube,
+		log:           log.With("node", nodeName),
+		host:          host,
+		nodeName:      nodeName,
+		tlsConfig:     tlsConfig,
+		imageClient:   image.NewClient(tlsConfig),
+		pageServerTLS: true,
+		timeouts:      DefaultTimeouts,
+		cap:           capacity.NewNoopTracker(),
+	}
+	for _, opt := range opts {
+		opt(ns)
+	}
+
+	publishCtx, cancel := context.WithTimeout(context.Background(), publishTimeout)
+	defer cancel()
+	if err := nodekey.Publish(publishCtx, kube, nodeName, pin); err != nil {
+		return nil, fmt.Errorf("publishing node key: %w", err)
+	}
+	log.Info("published node key", "pin", pin)
+
+	imageService, err := image.NewImageService(log, tlsConfig, nodeName, addr, ns.authorizeMigrationPeer)
 	if err != nil {
 		return nil, fmt.Errorf("creating image service: %w", err)
 	}
+	ns.imageServicePort = imageService.Port()
 
 	unixListener, err := setupUnixListener()
 	if err != nil {
@@ -136,33 +162,16 @@ func NewServer(addr string, kube client.Client, log *slog.Logger, opts ...Server
 		return nil, fmt.Errorf("failed to create ttrpc server: %w", err)
 	}
 
-	liveMigrationSupported := true
+	ns.liveMigrationSupported = true
 	if err := checkLazyPages(); err != nil {
 		log.Warn("lazy pages check failed", "error", err)
-		liveMigrationSupported = false
-	}
-
-	ns := &nodeService{
-		kube:                   kube,
-		log:                    log.With("node", nodeName),
-		host:                   host,
-		nodeName:               nodeName,
-		tlsConfig:              tlsConfig,
-		imageClient:            image.NewClient(tlsConfig),
-		imageServicePort:       imageService.Port(),
-		pageServerTLS:          true,
-		liveMigrationSupported: liveMigrationSupported,
-		timeouts:               DefaultTimeouts,
-		cap:                    capacity.NewNoopTracker(),
-	}
-	for _, opt := range opts {
-		opt(ns)
+		ns.liveMigrationSupported = false
 	}
 	nodev1.RegisterNodeService(s, ns)
 
 	log.Info("new node server",
 		"name", nodeName,
-		"live_migration_supported", liveMigrationSupported,
+		"live_migration_supported", ns.liveMigrationSupported,
 		"deny_deletion_restore", ns.denyDeletionRestore,
 		"capacity_tracker", reflect.TypeOf(ns.cap).String(),
 		"eviction_threshold_cpu", ns.cap.Threshold(corev1.ResourceCPU),
@@ -242,6 +251,7 @@ type nodeService struct {
 	cap                    capacity.Tracker
 	evicted                evictedPods
 	denyDeletionRestore    bool
+	admitMu                sync.Mutex
 }
 
 // evictedPods keeps track of pods that have been evicted by this node. This is
@@ -293,10 +303,8 @@ func (ns *nodeService) RestoreCapacity(ctx context.Context, req *nodev1.RestoreC
 		"namespace", req.PodInfo.Namespace,
 		"container_name", req.PodInfo.ContainerName)
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      req.PodInfo.Name,
-			Namespace: req.PodInfo.Namespace,
-		},
+		Name:      req.PodInfo.Name,
+		Namespace: req.PodInfo.Namespace,
 	}
 	if err := ns.kube.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
 		return nil, err
@@ -324,7 +332,8 @@ func (ns *nodeService) RestoreCapacity(ctx context.Context, req *nodev1.RestoreC
 	}
 
 	log.Debug("container resources", "cpu", res.Cpu(), "mem", res.Memory(), "use_checkpoint_memory", ns.cap.UseCheckpointMemory())
-	if ns.hasCapacity(res) {
+	key := capacity.NewRestoreKey(pod, req.PodInfo.ContainerName)
+	if ns.admitRestore(key, res) {
 		log.Debug("node has enough capacity to restore",
 			"cpu", ns.cap.Capacity(corev1.ResourceCPU),
 			"mem", ns.cap.Capacity(corev1.ResourceMemory),
@@ -368,10 +377,8 @@ func (ns *nodeService) evictPod(ctx context.Context, req *nodev1.RestoreCapacity
 		}, nil
 	}
 	migration := &v1.Migration{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      req.PodInfo.Name,
-			Namespace: req.PodInfo.Namespace,
-		},
+		Name:      req.PodInfo.Name,
+		Namespace: req.PodInfo.Namespace,
 	}
 	// wait for the migration to have target pod IP
 	pCtx, cancel := context.WithTimeout(ctx, ns.timeouts.EvictionTimeout)
@@ -397,6 +404,20 @@ func (ns *nodeService) evictPod(ctx context.Context, req *nodev1.RestoreCapacity
 		// evicted we should still tell in the response that the restore was
 		// denied.
 		log.Error("waiting for target pod IP failed", "name", migration.Name, "error", err)
+		// The target pod might never get an IP. Failing the migration stops
+		// everything on this node from waiting on the target so the pod can
+		// terminate, and the target starts from scratch.
+		if errors.Is(err, context.DeadlineExceeded) && ctx.Err() == nil {
+			names := []string{}
+			for _, container := range migration.Spec.Containers {
+				names = append(names, container.Name)
+			}
+			if err := ns.setMigrationFailed(ctx, migration, names...); err != nil {
+				log.Error("setting migration to failed", "name", migration.Name, "error", err)
+			} else {
+				log.Info("set migration to failed as target pod IP is not set", "name", migration.Name)
+			}
+		}
 	}
 	return &nodev1.RestoreCapacityResponse{
 		Allowed:      false,
@@ -421,10 +442,22 @@ func getContainerResources(pod *corev1.Pod, containerName string) (corev1.Resour
 	return res, nil
 }
 
-func (ns *nodeService) hasCapacity(res corev1.ResourceList) bool {
+// admitRestore checks if the node has capacity for res and if so, reserves
+// the memory of the restore.
+func (ns *nodeService) admitRestore(key capacity.RestoreKey, res corev1.ResourceList) bool {
+	ns.admitMu.Lock()
+	defer ns.admitMu.Unlock()
+	if !ns.hasCapacity(key, res) {
+		return false
+	}
+	ns.cap.Reserve(key, corev1.ResourceMemory, *res.Memory())
+	return true
+}
+
+func (ns *nodeService) hasCapacity(key capacity.RestoreKey, res corev1.ResourceList) bool {
 	cpuRequested, memRequested := res.Cpu(), res.Memory()
-	cpuRequested.Add(ns.cap.Requested(corev1.ResourceCPU))
-	memRequested.Add(ns.cap.Requested(corev1.ResourceMemory))
+	cpuRequested.Add(ns.cap.Requested(corev1.ResourceCPU, key))
+	memRequested.Add(ns.cap.Requested(corev1.ResourceMemory, key))
 	cpuCap := ns.cap.Capacity(corev1.ResourceCPU)
 	memCap := ns.cap.Capacity(corev1.ResourceMemory)
 	// the capacity might be uninitialized on a fresh node, we can assume that
@@ -513,7 +546,7 @@ func (ns *nodeService) Restore(ctx context.Context, req *nodev1.RestoreRequest) 
 		}
 		return false, nil
 	}); err != nil {
-		_ = ns.setMigrationFailed(ctx, req.PodInfo.ContainerName, migration)
+		_ = ns.setMigrationFailed(ctx, migration, req.PodInfo.ContainerName)
 		log.Error("migration servers unset", "container_name", req.PodInfo.ContainerName)
 		return nil, fmt.Errorf("migration servers are not set on migration: %s", migration.Name)
 	}
@@ -525,10 +558,19 @@ func (ns *nodeService) Restore(ctx context.Context, req *nodev1.RestoreRequest) 
 
 	log.Info("done waiting for migration servers", "container_name", req.PodInfo.ContainerName)
 
+	// the image and page servers have to present the key published by the
+	// source node.
+	sourcePin, err := nodekey.Get(ctx, ns.kube, migration.Spec.SourceNode)
+	if err != nil {
+		_ = ns.setMigrationFailed(ctx, migration, req.PodInfo.ContainerName)
+		log.Error("getting key of source node", "error", err)
+		return nil, fmt.Errorf("getting key of source node: %w", err)
+	}
+
 	if !ns.local(container.ImageServer.Host) {
 		log.Info("pulling image as it's not local",
 			"remote_host", container.ImageServer.Host, "remote_port", container.ImageServer.Port)
-		pullStats, err := ns.imageClient.Pull(ctx, container.ImageServer.Address(),
+		pullStats, err := ns.imageClient.Pull(ctx, container.ImageServer.Address(), sourcePin,
 			container.ID, nodev1.ImagePath(container.ID))
 		if err != nil {
 			log.Error("pulling image", "error", err)
@@ -546,7 +588,7 @@ func (ns *nodeService) Restore(ctx context.Context, req *nodev1.RestoreRequest) 
 	}
 	if migration.Spec.LiveMigration {
 		if !ns.liveMigrationSupported {
-			_ = ns.setMigrationFailed(ctx, req.PodInfo.ContainerName, migration)
+			_ = ns.setMigrationFailed(ctx, migration, req.PodInfo.ContainerName)
 			log.Error(ErrLiveMigrationNotSupported.Error())
 			return nil, ErrLiveMigrationNotSupported
 		}
@@ -557,6 +599,7 @@ func (ns *nodeService) Restore(ctx context.Context, req *nodev1.RestoreRequest) 
 			Address:        container.PageServer.Host,
 			Port:           int32(container.PageServer.Port),
 			CheckpointPath: nodev1.SnapshotPath(req.MigrationInfo.ImageId),
+			PeerPin:        sourcePin,
 		}); err != nil {
 			return nil, fmt.Errorf("unable to start lazy pages daemon: %w", err)
 		}
@@ -571,14 +614,16 @@ func (ns *nodeService) Restore(ctx context.Context, req *nodev1.RestoreRequest) 
 	}, nil
 }
 
-func (ns *nodeService) setMigrationFailed(ctx context.Context, containerName string, migration *v1.Migration) error {
+func (ns *nodeService) setMigrationFailed(ctx context.Context, migration *v1.Migration, containerNames ...string) error {
 	if err := ns.updateMigrationStatus(ctx, client.ObjectKeyFromObject(migration), func(m *v1.Migration) (bool, error) {
-		setOrUpdateContainerStatus(m, containerName, func(status *v1.MigrationContainerStatus) {
-			status.Condition.Phase = v1.MigrationPhaseFailed
-		})
-		return true, nil
+		for _, name := range containerNames {
+			setOrUpdateContainerStatus(m, name, func(status *v1.MigrationContainerStatus) {
+				status.Condition.Phase = v1.MigrationPhaseFailed
+			})
+		}
+		return len(containerNames) > 0, nil
 	}); err != nil {
-		ns.log.Error("failed to update migration status", "container_name", containerName)
+		ns.log.Error("failed to update migration status", "container_names", containerNames)
 		return err
 	}
 	return nil
@@ -707,10 +752,8 @@ func (ns *nodeService) PrepareEvac(ctx context.Context, req *nodev1.EvacRequest)
 	log.Info("got evac preparation request")
 
 	migration := &v1.Migration{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      req.PodInfo.Name,
-			Namespace: req.PodInfo.Namespace,
-		},
+		Name:      req.PodInfo.Name,
+		Namespace: req.PodInfo.Namespace,
 	}
 	// wait for the migration to be claimed
 	pCtx, cancel := context.WithTimeout(ctx, ns.timeouts.MigrationClaim)
@@ -726,7 +769,7 @@ func (ns *nodeService) PrepareEvac(ctx context.Context, req *nodev1.EvacRequest)
 			log.Info("migration is claimed for evac")
 			return true, nil
 		}
-		return false, nil
+		return migrationFailed(migration, req.PodInfo.ContainerName), nil
 	}); err != nil {
 		log.Error("prepare evac request failed", "name", migration.Name, "error", err)
 		if err := ns.updateMigrationStatus(ctx, client.ObjectKeyFromObject(migration), func(m *v1.Migration) (bool, error) {
@@ -739,6 +782,10 @@ func (ns *nodeService) PrepareEvac(ctx context.Context, req *nodev1.EvacRequest)
 		}
 		return nil, err
 	}
+	if migrationFailed(migration, req.PodInfo.ContainerName) {
+		log.Info("migration is set to failed, aborting evac")
+		return nil, errMigrationFailed
+	}
 
 	log.Info("waiting for migration restore to be ready")
 	readyCtx, cancel := context.WithTimeout(ctx, ns.timeouts.MigrationReady)
@@ -747,9 +794,13 @@ func (ns *nodeService) PrepareEvac(ctx context.Context, req *nodev1.EvacRequest)
 		if err := ns.kube.Get(ctx, client.ObjectKeyFromObject(migration), migration); err != nil {
 			return false, err
 		}
-		return migration.Spec.RestoreReady, nil
+		return migration.Spec.RestoreReady || migrationFailed(migration, req.PodInfo.ContainerName), nil
 	}); err != nil {
 		return nil, err
+	}
+	if migrationFailed(migration, req.PodInfo.ContainerName) {
+		log.Info("migration is set to failed, aborting evac")
+		return nil, errMigrationFailed
 	}
 	log.Info("evac prepare done")
 
@@ -783,6 +834,9 @@ func (ns *nodeService) Evac(ctx context.Context, req *nodev1.EvacRequest) (*node
 			tlsConfig = nil
 		}
 		psp := newPageServerProxy("0.0.0.0:0", nodev1.LazyPagesSocket(req.MigrationInfo.ImageId), tlsConfig, nil, log)
+		psp.authorize = func(ctx context.Context, peerPin string) error {
+			return ns.authorizeMigrationPeer(ctx, peerPin, req.MigrationInfo.ImageId)
+		}
 		pspContext, cancel := context.WithTimeout(context.Background(), ns.timeouts.PagesTransfer)
 		if err := psp.Start(pspContext); err != nil {
 			log.Error("page server src proxy", "error", err)
@@ -840,10 +894,8 @@ func (ns *nodeService) Evac(ctx context.Context, req *nodev1.EvacRequest) (*node
 // AbortEvac aborts a migration of a specific container by setting it as failed.
 func (ns *nodeService) AbortEvac(ctx context.Context, req *nodev1.EvacRequest) (*nodev1.EvacResponse, error) {
 	migration := &v1.Migration{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      req.PodInfo.Name,
-			Namespace: req.PodInfo.Namespace,
-		},
+		Name:      req.PodInfo.Name,
+		Namespace: req.PodInfo.Namespace,
 	}
 	log := ns.log.With("pod_name", req.PodInfo.Name,
 		"namespace", req.PodInfo.Namespace,
@@ -852,7 +904,7 @@ func (ns *nodeService) AbortEvac(ctx context.Context, req *nodev1.EvacRequest) (
 	if err := ns.kube.Get(ctx, client.ObjectKeyFromObject(migration), migration); err != nil {
 		return &nodev1.EvacResponse{}, err
 	}
-	return &nodev1.EvacResponse{}, ns.setMigrationFailed(ctx, req.PodInfo.ContainerName, migration)
+	return &nodev1.EvacResponse{}, ns.setMigrationFailed(ctx, migration, req.PodInfo.ContainerName)
 }
 
 func (ns *nodeService) local(host string) bool {

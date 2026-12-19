@@ -1,4 +1,3 @@
-// Package task contains the zeropod containerd task service
 package task
 
 import (
@@ -12,9 +11,12 @@ import (
 	"github.com/containerd/cgroups/v3/cgroup1"
 	cgroupsv2 "github.com/containerd/cgroups/v3/cgroup2"
 	cgroupv2stats "github.com/containerd/cgroups/v3/cgroup2/stats"
+	eventstypes "github.com/containerd/containerd/api/events"
 	taskAPI "github.com/containerd/containerd/api/runtime/task/v3"
 	"github.com/containerd/containerd/api/types/task"
+	"github.com/containerd/containerd/v2/cmd/containerd-shim-runc-v2/process"
 	"github.com/containerd/containerd/v2/cmd/containerd-shim-runc-v2/runc"
+	"github.com/containerd/containerd/v2/core/events"
 	"github.com/containerd/containerd/v2/pkg/oom"
 	oomv1 "github.com/containerd/containerd/v2/pkg/oom/v1"
 	"github.com/containerd/containerd/v2/pkg/shim"
@@ -29,6 +31,7 @@ import (
 	"github.com/laravel/zeropod/activator"
 	v1 "github.com/laravel/zeropod/api/shim/v1"
 	zshim "github.com/laravel/zeropod/shim"
+	oomv2 "github.com/laravel/zeropod/shim/task/oom"
 	"google.golang.org/protobuf/types/known/emptypb"
 )
 
@@ -57,6 +60,7 @@ func NewZeropodService(ctx context.Context, publisher shim.Publisher, sd shutdow
 		events:               make(chan any, 128),
 		ec:                   make(chan runcC.Exit, 32),
 		cg1oom:               ep,
+		cg2oom:               oomv2.New(),
 		publisher:            publisher,
 		shutdown:             sd,
 		containers:           make(map[string]*runc.Container),
@@ -73,21 +77,19 @@ func NewZeropodService(ctx context.Context, publisher shim.Publisher, sd shutdow
 		exitChan:          reaper.Default.Subscribe(),
 		shimLog:           newShimLog(),
 	}
-
 	go w.processExits()
 
 	runcC.Monitor = reaper.Default
 	if err := w.initPlatform(); err != nil {
 		return nil, fmt.Errorf("failed to initialized platform behavior: %w", err)
 	}
-	go w.forward(ctx, publisher)
+	go w.forward(ctx, exitPublisher{Publisher: publisher, w: w})
 	sd.RegisterCallback(func(ctx context.Context) error {
 		w.mut.Lock()
 		defer w.mut.Unlock()
 		for _, c := range w.zeropodContainers {
 			c.Stop(ctx)
 		}
-		close(w.events)
 		return nil
 	})
 
@@ -150,9 +152,7 @@ func (w *wrapper) Create(ctx context.Context, r *taskAPI.CreateTaskRequest) (_ *
 	}
 
 	w.setZeropodContainer(r.ID, zeropodContainer)
-	zeropodContainer.RegisterPreRestore(func() (zshim.HandleStartedFunc, func()) {
-		return w.preRestore()
-	})
+	zeropodContainer.RegisterPreRestore(w.preRestore)
 
 	zeropodContainer.RegisterPostRestore(func(c *runc.Container, handleStarted zshim.HandleStartedFunc) {
 		w.postRestore(c, handleStarted)
@@ -175,20 +175,17 @@ func (w *wrapper) Create(ctx context.Context, r *taskAPI.CreateTaskRequest) (_ *
 			}
 		}
 		zeropodContainer.SetSkipStart(skipStart)
-	}
 
-	resp, err := w.service.Create(ctx, r)
-	if err != nil {
-		return nil, err
-	}
-
-	if cfg.AnyMigrationEnabled() && !cfg.DisableMigrateData {
-		if err := zshim.MoveImageToUpperDir(r.ID, r.Checkpoint); err != nil {
-			log.G(ctx).Errorf("restoring container data: %s", err)
+		if !cfg.DisableMigrateData {
+			if err := zshim.MoveImageToUpperDir(r.Checkpoint, r.Rootfs); err != nil {
+				log.G(ctx).WithError(err).Error("restoring container data failed, creating container from scratch")
+				r.Checkpoint = ""
+				zeropodContainer.SetSkipStart(false)
+			}
 		}
 	}
 
-	return resp, nil
+	return w.service.Create(ctx, r)
 }
 
 func (w *wrapper) Start(ctx context.Context, r *taskAPI.StartRequest) (*taskAPI.StartResponse, error) {
@@ -455,7 +452,7 @@ func (w *wrapper) processExits() {
 func (w *wrapper) handleExit(e runcC.Exit, cps []containerProcess) {
 	preventExit := false
 	for _, cp := range cps {
-		if w.preventExit(cp, e.Status) {
+		if w.preventExit(cp) {
 			preventExit = true
 		}
 	}
@@ -474,7 +471,7 @@ func (w *wrapper) handleExit(e runcC.Exit, cps []containerProcess) {
 	w.ec <- e
 }
 
-func (w *wrapper) preventExit(cp containerProcess, status int) bool {
+func (w *wrapper) preventExit(cp containerProcess) bool {
 	zeropodContainer, ok := w.getZeropodContainer(cp.Container.ID)
 	if ok {
 		zeropodContainer.CheckpointRestore.Lock()
@@ -496,30 +493,18 @@ func (w *wrapper) preventExit(cp containerProcess, status int) bool {
 			log.G(ctx).Infof("not setting exited because process %v has been replaced by %v", cp.Process.Pid(), current.Pid())
 			return true
 		}
-
-		if initial != nil && (cp.Process.ID() == initial.ID() ||
-			(current != nil && cp.Process.ID() == current.ID())) {
-			// containerd waits on the initial process. Hand it the real exit
-			// status so a crash is not reported as a clean exit.
-			initial.SetExited(status)
-		}
 	}
 
 	return false
 }
 
 // preRestore should be called before restoring as it calls preStart in the
-// task service to get the handleStarted closure.
-//
-// The returned cleanup has to be called after the restore, once handleStarted
-// has been called (or the restore failed). Calling it earlier drops the exit
-// subscription, so an exit of the restored process before handleStarted would
-// be lost and containerd would keep the dead container as running.
+// task service to get the handleStarted closure. The returned cleanup has to
+// be called after handleStarted.
 func (w *wrapper) preRestore() (zshim.HandleStartedFunc, func()) {
 	w.lifecycleMu.Lock()
-	handleStarted, cleanup := w.preStart(nil)
-	w.lifecycleMu.Unlock()
-	return handleStarted, cleanup
+	defer w.lifecycleMu.Unlock()
+	return w.preStart(nil)
 }
 
 // postRestore replaces the container in the task service. This is important
@@ -536,18 +521,33 @@ func (w *wrapper) postRestore(container *runc.Container, handleStarted zshim.Han
 	if handleStarted != nil {
 		handleStarted(container, p)
 	}
+}
 
-	// If the restored process exited before handleStarted ran, the exit was
-	// handed to the new process object only. containerd is waiting on the
-	// initial process though, so it has to learn about the exit here, else it
-	// keeps the dead container as running forever.
-	if p != nil && !p.ExitedAt().IsZero() {
-		if zc, ok := w.getZeropodContainer(container.ID); ok {
-			if initial := zc.InitialProcess(); initial != nil && initial != p {
-				initial.SetExited(p.ExitStatus())
-			}
+// exitPublisher propagates the exit of a restored process to the initial
+// process before publishing it. The runtime waits on the initial process, but
+// the task service only sets the restored process as exited. Every exit ends
+// up as a published TaskExit, including exits that happen before the restored
+// process is tracked as running, e.g. when it dies right after a restore.
+type exitPublisher struct {
+	shim.Publisher
+	w *wrapper
+}
+
+func (p exitPublisher) Publish(ctx context.Context, topic string, event events.Event) error {
+	if exit, ok := event.(*eventstypes.TaskExit); ok {
+		if zeropodContainer, ok := p.w.getZeropodContainer(exit.ContainerID); ok {
+			propagateExit(zeropodContainer.InitialProcess(), zeropodContainer.Process(), exit)
 		}
 	}
+	return p.Publisher.Publish(ctx, topic, event)
+}
+
+func propagateExit(initial, current process.Process, exit *eventstypes.TaskExit) {
+	if initial == nil || current == nil || current == initial ||
+		exit.ID != exit.ContainerID || current.Pid() != int(exit.Pid) {
+		return
+	}
+	initial.SetExited(int(exit.ExitStatus))
 }
 
 // cleanSandboxPin cleanes the eBPF pin path of the sandbox container.
@@ -597,7 +597,12 @@ func (w *wrapper) oomWatch(ctx context.Context, container *runc.Container) {
 			}
 		}
 
-		if err := container.OOMWatch(ctx, w.oomEvent); err != nil {
+		// the scaled down process never reached handleProcessExit, so the
+		// watch of the cgroup the checkpoint destroyed is still registered.
+		if err := w.cg2oom.Stop(container.ID); err != nil {
+			log.G(ctx).WithError(err).WithField("container_id", container.ID).Error("failed to stop oom event watcher")
+		}
+		if err := w.cg2oom.Add(container.ID, container.Pid(), w.oomEvent); err != nil {
 			log.G(ctx).WithError(err).WithField("container_id", container.ID).Error("failed to watch oom events")
 		}
 	}

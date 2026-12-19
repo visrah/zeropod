@@ -2,6 +2,7 @@
 package shim
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -9,15 +10,16 @@ import (
 	"os"
 	"os/exec"
 	"slices"
-	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
 	taskAPI "github.com/containerd/containerd/api/runtime/task/v3"
+	"github.com/containerd/containerd/api/types"
 	"github.com/containerd/containerd/v2/cmd/containerd-shim-runc-v2/process"
 	"github.com/containerd/containerd/v2/cmd/containerd-shim-runc-v2/runc"
 	"github.com/containerd/containerd/v2/pkg/stdio"
+	"github.com/containerd/containerd/v2/pkg/sys/reaper"
 	"github.com/containerd/errdefs"
 	runcC "github.com/containerd/go-runc"
 	"github.com/containerd/log"
@@ -43,6 +45,7 @@ type Container struct {
 	context          context.Context
 	id               string
 	createOpts       *anypb.Any
+	rootfs           []*types.Mount
 	activator        activator.Activator
 	cfg              *v1.Config
 	initialProcess   process.Process
@@ -81,6 +84,7 @@ type Container struct {
 	metrics          *v1.ContainerMetrics
 	runcVersion      string
 	lastConfigReload time.Time
+	restoreFailed    bool
 }
 
 func New(ctx context.Context, cfg *v1.Config, r *taskAPI.CreateTaskRequest, pt stdio.Platform, events chan *v1.ContainerStatus) (*Container, error) {
@@ -105,6 +109,7 @@ func New(ctx context.Context, cfg *v1.Config, r *taskAPI.CreateTaskRequest, pt s
 	c := &Container{
 		id:                r.ID,
 		createOpts:        r.Options,
+		rootfs:            r.Rootfs,
 		context:           ctx,
 		platform:          pt,
 		cfg:               cfg,
@@ -496,9 +501,6 @@ func (c *Container) Process() process.Process {
 	return c.process
 }
 
-// RegisterPreRestore registers f, which is called before a restore. The
-// returned cleanup func has to be called once the restore is done, as it ends
-// the exit subscription that catches exits of the restored process.
 func (c *Container) RegisterPreRestore(f func() (HandleStartedFunc, func())) {
 	c.preRestore = f
 }
@@ -616,8 +618,8 @@ func (c *Container) getListeners(ports ...uint16) activator.Listeners {
 	}
 
 	if c.SkipStart() {
-		out, err := exec.Command(nodev1.NetinfoBinary, "-id", c.ID()).CombinedOutput()
-		if err != nil && !strings.Contains(err.Error(), "no child processes") {
+		out, err := execCombinedOutput(exec.Command(nodev1.NetinfoBinary, "-id", c.ID()))
+		if err != nil {
 			log.G(c.context).WithError(err).Errorf("calling %s: %s", nodev1.NetinfoBinary, out)
 		}
 	}
@@ -650,7 +652,7 @@ func (c *Container) startActivator(ctx context.Context, ports ...uint16) error {
 	if c.activator.Started() {
 		return nil
 	}
-	if err := c.activator.AttachExec(); err != nil {
+	if err := c.activator.AttachExec(execCombinedOutput); err != nil {
 		log.G(ctx).WithError(err).Error("failed to attach activator")
 		return err
 	}
@@ -678,8 +680,8 @@ func (c *Container) restoreHandler(ctx context.Context) activator.RestoreHook {
 				log.G(ctx).Info("no capacity to restore, requests are being forwarded")
 				return 0, nil
 			}
-			// restore failed, this is currently unrecoverable, so we set the
-			// process to exited and let the runtime recreate it.
+			// restore failed unrecoverably, so we set the process to exited and
+			// let the runtime recreate it.
 			c.Process().SetExited(1)
 			c.InitialProcess().SetExited(1)
 			log.G(ctx).Errorf("error restoring container, exiting process: %s", err)
@@ -737,4 +739,27 @@ func (c *Container) clearMetrics() {
 func (c *Container) disableCheckpointing() {
 	c.checkpointFallback.Store(true)
 	c.cfg.DisableCheckpointing = true
+}
+
+// execCombinedOutput is like [exec.Cmd.CombinedOutput] but registers the
+// process with the shim reaper. The shim reaps all children on SIGCHLD, so a
+// plain cmd.Wait races with it and can fail with "waitid: no child processes",
+// losing the exit status. Only call this from within the shim process, as it
+// blocks until the reaper reports the exit.
+func execCombinedOutput(cmd *exec.Cmd) ([]byte, error) {
+	var out bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &out
+	ec, err := reaper.Default.Start(cmd)
+	if err != nil {
+		return nil, err
+	}
+	status, err := reaper.Default.Wait(cmd, ec)
+	if err != nil {
+		return out.Bytes(), err
+	}
+	if status != 0 {
+		return out.Bytes(), fmt.Errorf("exit status %d", status)
+	}
+	return out.Bytes(), nil
 }

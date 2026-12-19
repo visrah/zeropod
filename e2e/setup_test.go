@@ -329,8 +329,12 @@ func deployNode(t testing.TB, ctx context.Context, c client.Client) error {
 
 	// wait for node pod to be running
 	nodePods := &corev1.PodList{}
-	require.NoError(t, c.List(ctx, nodePods, matchZeropodNodeLabels))
-	require.Equal(t, 2, len(nodePods.Items))
+	require.Eventually(t, func() bool {
+		if err := c.List(ctx, nodePods, matchZeropodNodeLabels); err != nil {
+			return false
+		}
+		return len(nodePods.Items) == 2
+	}, 30*time.Second, time.Second, "waiting for zeropod-node pods to be created")
 
 	for _, pod := range nodePods.Items {
 		require.Eventually(t, func() bool {
@@ -433,6 +437,12 @@ func resources(res corev1.ResourceRequirements) podOption {
 	}
 }
 
+func terminationGracePeriod(dur time.Duration) podOption {
+	return func(p *pod) {
+		p.spec.TerminationGracePeriodSeconds = new(int64(dur.Seconds()))
+	}
+}
+
 func livenessProbe(probe *corev1.Probe) podOption {
 	return func(p *pod) {
 		for i := range p.spec.Containers {
@@ -453,7 +463,7 @@ func disableDataMigration() podOption {
 	})
 }
 
-const agnHostImage = "registry.k8s.io/e2e-test-images/agnhost:2.39"
+const agnHostImage = "registry.k8s.io/e2e-test-images/agnhost:2.61"
 
 func agnContainer(name string, port int) podOption {
 	return addContainer(
@@ -471,6 +481,8 @@ func addContainer(name, image string, command []string, args []string, ports ...
 			Image:   image,
 			Args:    args,
 			Command: command,
+			// always disable MPTCP since criu does not support it
+			Env: []corev1.EnvVar{{Name: "GODEBUG", Value: "multipathtcp=0"}},
 		}
 		for _, port := range ports {
 			container.Ports = append(container.Ports, corev1.ContainerPort{ContainerPort: int32(port)})
@@ -482,11 +494,9 @@ func addContainer(name, image string, command []string, args []string, ports ...
 
 func testPod(opts ...podOption) *corev1.Pod {
 	p := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{
-			GenerateName: "zeropod-e2e-",
-			Namespace:    "default",
-			Labels:       map[string]string{"app": "zeropod-e2e"},
-		},
+		GenerateName: "zeropod-e2e-",
+		Namespace:    "default",
+		Labels:       map[string]string{"app": "zeropod-e2e"},
 		Spec: corev1.PodSpec{
 			RuntimeClassName: new(v1.RuntimeClassName),
 		},
@@ -505,10 +515,8 @@ func testPod(opts ...podOption) *corev1.Pod {
 
 func testService(port int) *corev1.Service {
 	return &corev1.Service{
-		ObjectMeta: metav1.ObjectMeta{
-			GenerateName: "zeropod-e2e-",
-			Namespace:    "default",
-		},
+		GenerateName: "zeropod-e2e-",
+		Namespace:    "default",
 		Spec: corev1.ServiceSpec{
 			Selector: map[string]string{"app": "zeropod-e2e"},
 			Type:     corev1.ServiceTypeNodePort,
@@ -553,10 +561,8 @@ func createPodAndWait(t testing.TB, ctx context.Context, client client.Client, p
 
 func freezerDeployment(name, namespace string, memoryMiB int, opts ...podOption) *appsv1.Deployment {
 	deploy := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-		},
+		Name:      name,
+		Namespace: namespace,
 		Spec: appsv1.DeploymentSpec{
 			Selector: &metav1.LabelSelector{
 				MatchLabels: map[string]string{
@@ -713,7 +719,7 @@ func probeHTTP(t testing.TB, addr string) {
 }
 
 func cordonNode(t testing.TB, ctx context.Context, client client.Client, name string) (uncordon func()) {
-	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	node := &corev1.Node{Name: name}
 	assert.NoError(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := client.Get(ctx, objectName(node), node); err != nil {
 			return err
@@ -727,7 +733,7 @@ func cordonNode(t testing.TB, ctx context.Context, client client.Client, name st
 }
 
 func uncordonNode(t testing.TB, ctx context.Context, client client.Client, name string) {
-	node := &corev1.Node{ObjectMeta: metav1.ObjectMeta{Name: name}}
+	node := &corev1.Node{Name: name}
 	assert.NoError(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		if err := client.Get(ctx, objectName(node), node); err != nil {
 			return err
@@ -875,6 +881,22 @@ func isRunning(ctx context.Context, c client.Client, pod *corev1.Pod, containerN
 	}
 	v, ok := pod.GetLabels()[path.Join(manager.StatusLabelKeyPrefix, containerName)]
 	return ok && v == shimv1.ContainerPhase_RUNNING.String(), nil
+}
+
+// waitForExitCode waits until the first container of pod has terminated with
+// exitCode, either in its current or its last state.
+func waitForExitCode(t testing.TB, ctx context.Context, c client.Client, pod *corev1.Pod, exitCode int32) {
+	require.EventuallyWithT(t, func(collect *assert.CollectT) {
+		require.NoError(collect, c.Get(ctx, client.ObjectKeyFromObject(pod), pod))
+		require.NotEmpty(collect, pod.Status.ContainerStatuses)
+		status := pod.Status.ContainerStatuses[0]
+		terminated := status.LastTerminationState.Terminated
+		if status.State.Terminated != nil {
+			terminated = status.State.Terminated
+		}
+		require.NotNil(collect, terminated, "container has not terminated")
+		assert.Equal(collect, exitCode, terminated.ExitCode)
+	}, time.Minute, time.Second)
 }
 
 func findMetricByLabelMatch(metrics []*dto.Metric, labels map[string]string) (*dto.Metric, bool) {

@@ -128,10 +128,8 @@ func TestE2E(t *testing.T) {
 				containerNamesAnnotation("c1,c3"),
 				portsAnnotation("c1=8080;c3=8082"),
 				readinessProbe(&corev1.Probe{
-					ProbeHandler: corev1.ProbeHandler{
-						HTTPGet: &corev1.HTTPGetAction{
-							Port: intstr.FromInt(8082),
-						},
+					HTTPGet: &corev1.HTTPGetAction{
+						Port: intstr.FromInt(8082),
 					},
 				}, 2),
 			),
@@ -184,10 +182,8 @@ func TestE2E(t *testing.T) {
 				livenessProbe(&corev1.Probe{
 					InitialDelaySeconds: 5,
 					PeriodSeconds:       1,
-					ProbeHandler: corev1.ProbeHandler{
-						HTTPGet: &corev1.HTTPGetAction{
-							Port: intstr.FromInt(80),
-						},
+					HTTPGet: &corev1.HTTPGetAction{
+						Port: intstr.FromInt(80),
 					},
 				}),
 			),
@@ -204,10 +200,8 @@ func TestE2E(t *testing.T) {
 				livenessProbe(&corev1.Probe{
 					InitialDelaySeconds: 5,
 					PeriodSeconds:       1,
-					ProbeHandler: corev1.ProbeHandler{
-						TCPSocket: &corev1.TCPSocketAction{
-							Port: intstr.FromInt(80),
-						},
+					TCPSocket: &corev1.TCPSocketAction{
+						Port: intstr.FromInt(80),
 					},
 				}),
 			),
@@ -225,12 +219,10 @@ func TestE2E(t *testing.T) {
 				livenessProbe(&corev1.Probe{
 					InitialDelaySeconds: 3,
 					PeriodSeconds:       1,
-					ProbeHandler: corev1.ProbeHandler{
-						HTTPGet: &corev1.HTTPGetAction{
-							Port: intstr.FromInt(80),
-							// ensures probe request is bigger than 1024 bytes
-							Path: "/" + strings.Repeat("a", 1025),
-						},
+					HTTPGet: &corev1.HTTPGetAction{
+						Port: intstr.FromInt(80),
+						// ensures probe request is bigger than 1024 bytes
+						Path: "/" + strings.Repeat("a", 1025),
 					},
 				}),
 			),
@@ -341,6 +333,54 @@ func TestE2E(t *testing.T) {
 		// exec and should test the deletion in the restored state.
 	})
 
+	t.Run("exit code", func(t *testing.T) {
+		pod := testPod(
+			scaleDownAfter(time.Hour),
+			terminationGracePeriod(time.Second),
+			addContainer("nginx", "nginx", []string{"sh", "-c", "nginx; sleep 2; exit 3"}, nil, 80),
+		)
+		cleanupPod := createPodAndWait(t, ctx, e2e.client, pod)
+		defer cleanupPod()
+		waitForExitCode(t, ctx, e2e.client, pod, 3)
+	})
+
+	t.Run("exit code after restore", func(t *testing.T) {
+		pod := testPod(
+			scaleDownAfter(5*time.Second),
+			terminationGracePeriod(time.Second),
+			addContainer("nginx", "nginx", []string{"sh", "-c",
+				"nginx; while [ ! -e /tmp/exit ]; do sleep 1; done; exit 3",
+			}, nil, 80),
+		)
+		cleanupPod := createPodAndWait(t, ctx, e2e.client, pod)
+		defer cleanupPod()
+		waitUntilScaledDown(t, ctx, e2e.client, pod)
+
+		_, _, err := podExec(e2e.cfg, pod, "touch /tmp/exit")
+		require.NoError(t, err)
+		waitForExitCode(t, ctx, e2e.client, pod, 3)
+	})
+
+	t.Run("restored process exits right away", func(t *testing.T) {
+		pod := testPod(
+			scaleDownAfter(5*time.Second),
+			terminationGracePeriod(time.Second),
+			disableCheckpointing(true),
+			addContainer("nginx", "nginx", []string{"sh", "-c",
+				`if [ -e /started ]; then exit 3; fi; touch /started; exec nginx -g "daemon off;"`,
+			}, nil, 80),
+		)
+		cleanupPod := createPodAndWait(t, ctx, e2e.client, pod)
+		// deleting the pod would hang if the runtime never sees the exit
+		defer cleanupPod()
+		waitUntilScaledDown(t, ctx, e2e.client, pod)
+
+		// restores the container but fails as the process is already gone
+		_, _, err := podExec(e2e.cfg, pod, "true")
+		require.Error(t, err)
+		waitForExitCode(t, ctx, e2e.client, pod, 3)
+	})
+
 	t.Run("logs after restore", func(t *testing.T) {
 		pod := testPod(scaleDownAfter(time.Second))
 		cleanupPod := createPodAndWait(t, ctx, e2e.client, pod)
@@ -423,10 +463,8 @@ func TestE2E(t *testing.T) {
 			agnContainer("agn", 8080),
 			livenessProbe(&corev1.Probe{
 				PeriodSeconds: 1,
-				ProbeHandler: corev1.ProbeHandler{
-					HTTPGet: &corev1.HTTPGetAction{
-						Port: intstr.FromInt(8080),
-					},
+				HTTPGet: &corev1.HTTPGetAction{
+					Port: intstr.FromInt(8080),
 				},
 			}),
 		)

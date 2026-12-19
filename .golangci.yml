@@ -1,0 +1,7 @@
+version: "2"
+linters:
+  exclusions:
+    paths:
+      # copies of upstream containerd, see shim/task/doc.go
+      - shim/task/oom/
+      - shim/task/service\.go$

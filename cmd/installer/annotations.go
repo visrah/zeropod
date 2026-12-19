@@ -103,10 +103,11 @@ func updatePodAnnotations(path string, want []string) (bool, error) {
 		}
 	}
 
-	newBlock := strings.Split(
-		indent+"pod_annotations = "+strings.TrimRight(annotationsTomlFor(mergePodAnnotations(have, want)), "\n"),
-		"\n",
-	)
+	list, err := annotationsTomlFor(mergePodAnnotations(have, want))
+	if err != nil {
+		return false, err
+	}
+	newBlock := strings.Split(indent+"pod_annotations = "+strings.TrimRight(list, "\n"), "\n")
 	if start >= 0 {
 		lines = slices.Concat(lines[:start], newBlock, lines[end+1:])
 	} else {
