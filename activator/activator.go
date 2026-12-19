@@ -378,6 +378,8 @@ func proxyContext(ctx context.Context, timeout time.Duration) (context.Context, 
 func (s *Server) connect(ctx context.Context, port uint16, remoteAddr *net.TCPAddr) (net.Conn, error) {
 	var backendConn net.Conn
 	backendAddr := loopbackV4(port)
+	var loopback *net.TCPAddr
+	usePodIP := false
 	dialer := net.Dialer{
 		Timeout: s.connectTimeout,
 	}
@@ -393,13 +395,38 @@ func (s *Server) connect(ctx context.Context, port uint16, remoteAddr *net.TCPAd
 		dialer.Timeout = time.Millisecond * 10
 		log.G(ctx).Infof("connecting to target address %s", backendAddr.String())
 	} else {
-		// use v4/v6 local and backend addr depending on remoteAddr type
-		addr := loopbackV4(0)
-		if remoteAddr.IP.To4() == nil {
-			addr = loopbackV6(0)
-			backendAddr = loopbackV6(port)
+		// Dial from the pod's own address instead of loopback. The app sees
+		// the connection as coming from a non-loopback address, so rules that
+		// trust 127.0.0.1 (a common default for databases) do not let the
+		// waking connection skip authentication.
+		v6 := remoteAddr.IP.To4() == nil
+		loopback = loopbackFor(v6, port)
+		backendAddr = loopback
+		dialer.LocalAddr = loopbackFor(v6, 0)
+		// A client that really is on loopback lives in the pod already, keep
+		// the loopback source for it. That also keeps its traffic ignored by
+		// the activity tracker when tracker-ignore-localhost is on.
+		var podIP net.IP
+		if !remoteAddr.IP.IsLoopback() {
+			if err := s.ns.Do(func(_ ns.NetNS) error {
+				addrs, err := net.InterfaceAddrs()
+				if err != nil {
+					return err
+				}
+				podIP = podIPFrom(addrs, v6)
+				return nil
+			}); err != nil {
+				log.G(ctx).WithError(err).Warn("listing pod addresses, dialing loopback")
+			}
+			if podIP == nil {
+				log.G(ctx).Warn("no pod address found, dialing loopback")
+			}
 		}
-		dialer.LocalAddr = addr
+		if podIP != nil {
+			backendAddr = &net.TCPAddr{IP: podIP, Port: int(port)}
+			dialer.LocalAddr = &net.TCPAddr{IP: podIP}
+			usePodIP = true
+		}
 	}
 
 	ticker := time.NewTicker(time.Millisecond)
@@ -415,6 +442,14 @@ func (s *Server) connect(ctx context.Context, port uint16, remoteAddr *net.TCPAd
 			}
 			if s.forwardToTarget {
 				s.forwardLastConn = time.Now()
+			}
+			if usePodIP && time.Since(start) > loopbackFallbackAfter {
+				// The app only listens on loopback, the pod address never
+				// accepts. Fall back so the connection is not lost.
+				log.G(ctx).Warnf("app does not accept on %s, falling back to loopback", backendAddr)
+				backendAddr = loopback
+				dialer.LocalAddr = loopbackFor(remoteAddr.IP.To4() == nil, 0)
+				usePodIP = false
 			}
 			if err := s.ns.Do(func(_ ns.NetNS) error {
 				var err error
@@ -436,6 +471,35 @@ func (s *Server) connect(ctx context.Context, port uint16, remoteAddr *net.TCPAd
 			return backendConn, nil
 		}
 	}
+}
+
+// loopbackFallbackAfter is how long dialing the pod address may be refused
+// before the activator tries loopback instead.
+const loopbackFallbackAfter = time.Second
+
+func loopbackFor(v6 bool, port uint16) *net.TCPAddr {
+	if v6 {
+		return loopbackV6(port)
+	}
+	return loopbackV4(port)
+}
+
+// podIPFrom returns the first global unicast address of the wanted family.
+func podIPFrom(addrs []net.Addr, v6 bool) net.IP {
+	for _, a := range addrs {
+		ipn, ok := a.(*net.IPNet)
+		if !ok {
+			continue
+		}
+		ip := ipn.IP
+		if !ip.IsGlobalUnicast() || ip.IsLoopback() {
+			continue
+		}
+		if (ip.To4() == nil) == v6 {
+			return ip
+		}
+	}
+	return nil
 }
 
 func loopbackV4(port uint16) *net.TCPAddr {

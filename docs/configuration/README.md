@@ -573,3 +573,18 @@ of MySQL improved from 252/255/418 ms to 213/215/195 ms. It needs a CRIU build
 from the development branch with `liblz4-dev`, and our `socket-uid` and
 `rpc-ps-address` patches are already part of that branch. It is not enabled by
 default because it is a development branch and has not had a long soak test.
+
+## Source address of the connection that wakes a container
+
+The connection that wakes a scaled down container is accepted by the shim and
+proxied to the restored process. With the default activator the shim connects
+from the pod's own IP address, so the application sees a non-loopback client.
+Rules that trust `127.0.0.1` (for example `host all all 127.0.0.1/32 trust` in
+Postgres) do not apply to it. Clients that really connect from localhost keep
+a loopback source. If the application does not accept connections on the pod
+IP (it only listens on loopback), the shim falls back to loopback after one
+second.
+
+The original client address is not preserved. Do not rely on client address
+rules for the first connection after a wake up. The reuseport activator still
+connects from localhost.

@@ -76,3 +76,27 @@ func TestContainerPidsCgroup(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, []int{cmd.Process.Pid}, pids)
 }
+
+func TestPodIPFrom(t *testing.T) {
+	mk := func(s string) net.Addr {
+		ip, n, err := net.ParseCIDR(s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.IP = ip
+		return n
+	}
+	addrs := []net.Addr{
+		mk("127.0.0.1/8"), mk("::1/128"), mk("fe80::1/64"),
+		mk("10.42.0.7/24"), mk("fd00::7/64"),
+	}
+	if got := podIPFrom(addrs, false); got.String() != "10.42.0.7" {
+		t.Fatalf("v4: got %v", got)
+	}
+	if got := podIPFrom(addrs, true); got.String() != "fd00::7" {
+		t.Fatalf("v6: got %v", got)
+	}
+	if got := podIPFrom(addrs[:3], false); got != nil {
+		t.Fatalf("loopback only: got %v", got)
+	}
+}

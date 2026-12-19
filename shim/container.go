@@ -62,6 +62,8 @@ type Container struct {
 	// checkpointFallback is set when checkpointing had to be disabled at
 	// runtime after a failure, so a config reload does not undo it.
 	checkpointFallback atomic.Bool
+	// checkpointFailures counts scale downs that failed in a row.
+	checkpointFailures atomic.Int32
 	cpuSample          cpuSample
 	// cpuCgroup is the CPU cgroup the container last ran in, used to find the
 	// pod cgroup for restore-cpu-boost.
@@ -274,10 +276,18 @@ func (c *Container) scaleDownCheck() {
 	log.G(c.context).Info("scaling down after scale down duration is up")
 
 	if err := c.scaleDown(c.context); err != nil {
-		log.G(c.context).Errorf("scale down failed, disabling checkpointing: %s", err)
-		c.disableCheckpointing()
+		// A failed dump leaves the process running, so it is safe to try
+		// again later. Only give up on checkpointing when it keeps failing.
+		if n := c.checkpointFailures.Add(1); n >= maxCheckpointFailures {
+			log.G(c.context).Errorf("scale down failed %d times in a row, disabling checkpointing: %s", n, err)
+			c.disableCheckpointing()
+		} else {
+			log.G(c.context).Warnf("scale down failed (%d of %d), will try again: %s", n, maxCheckpointFailures, err)
+		}
 		c.scaleDownTimer.Reset(c.cfg.ScaleDownDuration)
+		return
 	}
+	c.checkpointFailures.Store(0)
 }
 
 func (c *Container) CancelScaleDown() {
@@ -733,6 +743,10 @@ func (c *Container) clearMetrics() {
 	c.metrics.DryRunScaleDowns = 0
 	c.metrics.DryRunRestores = 0
 }
+
+// maxCheckpointFailures is how many scale downs in a row may fail before
+// checkpointing is turned off for the container.
+const maxCheckpointFailures = 3
 
 // disableCheckpointing turns checkpointing off after a failure. Unlike the
 // annotation it survives config reloads.

@@ -1,6 +1,8 @@
 package shim
 
 import (
+	"context"
+	"errors"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -73,4 +75,25 @@ func TestFailedColdStartIsNotFinal(t *testing.T) {
 	require.Error(t, err)
 	assert.NotErrorIs(t, err, ErrRecoveryFailed)
 	assert.False(t, c.restoreFailed)
+}
+
+func TestDisableRedirectsWithRetry(t *testing.T) {
+	calls := 0
+	err := disableRedirectsWithRetry(context.Background(), func() error {
+		calls++
+		if calls < 3 {
+			return errors.New("busy")
+		}
+		return nil
+	})
+	require.NoError(t, err)
+	assert.Equal(t, 3, calls)
+
+	calls = 0
+	err = disableRedirectsWithRetry(context.Background(), func() error {
+		calls++
+		return errors.New("broken")
+	})
+	require.Error(t, err)
+	assert.Equal(t, 3, calls)
 }

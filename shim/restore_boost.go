@@ -195,6 +195,7 @@ func startCPUBoost(entry *log.Entry, limiter cgroupLimiter, bundle string, quota
 			}
 		}
 	}
+	entry.Infof("restore cpu boost on: container quota lifted, pod quota lifted %t", b.podSet)
 	return b
 }
 

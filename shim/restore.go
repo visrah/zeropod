@@ -175,8 +175,12 @@ func (c *Container) restore(ctx context.Context) (*runc.Container, process.Proce
 	}
 
 	// process is running again, we don't need to redirect traffic anymore
-	if err := c.activator.DisableRedirects(); err != nil {
-		return nil, nil, fmt.Errorf("could not disable redirects: %w", err)
+	// The process is restored and running at this point. A failure to turn
+	// the redirects off must not fail the restore, the caller would retry and
+	// kill a healthy container. While the redirects stay on, the activator
+	// still proxies to the process, which only costs some latency.
+	if err := disableRedirectsWithRetry(ctx, c.activator.DisableRedirects); err != nil {
+		log.G(ctx).WithError(err).Error("could not disable redirects after restore, traffic is proxied until the next attempt")
 	}
 	if c.cfg.DisableCheckpointing {
 		// when checkpointing is disabled, container processes can take a while
@@ -420,4 +424,20 @@ func killCgroupProcesses(cg any) error {
 	default:
 		return fmt.Errorf("unsupported cgroup type %T", cg)
 	}
+}
+
+// disableRedirectsWithRetry calls disable up to three times.
+func disableRedirectsWithRetry(ctx context.Context, disable func() error) error {
+	var err error
+	for i := 0; i < 3; i++ {
+		if err = disable(); err == nil {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(time.Duration(i+1) * 5 * time.Millisecond):
+		}
+	}
+	return err
 }
