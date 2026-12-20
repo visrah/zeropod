@@ -68,7 +68,9 @@ func (c *Container) restoreAs(ctx context.Context, quiet bool) (*runc.Container,
 		}
 		return nil, nil, ErrAlreadyRestored
 	}
-	c.quiet.Store(quiet)
+	// without a scale down there is nothing to put a quiet wake back to sleep
+	c.quiet.Store(quiet && c.cfg.ScaleDownDuration != 0)
+	c.quietSince.Store(time.Now().UnixNano())
 	resp, err := c.restoreCapacityRequest(ctx)
 	if err != nil {
 		// log the error but continue with restoring
@@ -81,6 +83,11 @@ func (c *Container) restoreAs(ctx context.Context, quiet bool) (*runc.Container,
 			}
 		}
 		return nil, nil, ErrNoCapacity
+	}
+	// a caller that gave up while waiting for room must not start a restore
+	// which can only fail and take the container with it
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
 	}
 	cont, p, err := c.restore(ctx)
 	if err != nil && !c.cfg.DisableCheckpointing {

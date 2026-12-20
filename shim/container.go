@@ -56,7 +56,9 @@ type Container struct {
 	scaledDown     atomic.Bool
 	// quiet is set while the container is awake only because a quiet port was
 	// connected to. The manager is not told, so the pod is left as it was.
-	quiet            atomic.Bool
+	quiet atomic.Bool
+	// quietSince is when the current quiet wake began, in Unix nanoseconds.
+	quietSince       atomic.Int64
 	execs            map[string]struct{}
 	execsMu          sync.Mutex
 	dryRunScaledDown bool
@@ -245,16 +247,14 @@ func (c *Container) promote() {
 // connected to one of its own ports since.
 func (c *Container) quietCheck() {
 	last, err := c.lastActivity()
-	if err == nil && c.metrics.LastRestore != nil && last.After(c.metrics.LastRestore.AsTime()) {
+	if err == nil && last.UnixNano() > c.quietSince.Load() {
 		c.promote()
 		return
 	}
 	if err := c.scaleDown(c.context); err != nil {
 		log.G(c.context).Warnf("sleeping again after a quiet wake failed: %s", err)
 		c.promote()
-		return
 	}
-	c.quiet.Store(false)
 }
 
 func (c *Container) scaleDownCheck() {
@@ -448,6 +448,10 @@ func (c *Container) AddExec(id string) bool {
 		c.execs = map[string]struct{}{}
 	}
 	c.execs[id] = struct{}{}
+	if !c.scaledDown.Load() {
+		// someone is in the container, a quiet wake is no longer just a check
+		c.promote()
+	}
 	return c.scaledDown.Load()
 }
 
@@ -740,10 +744,15 @@ func (c *Container) wakeHandler(ctx context.Context, quiet bool) activator.Resto
 			return 0, err
 		}
 		c.Container = restoredContainer
-		if quiet && c.cfg.ScaleDownDuration != 0 {
-			c.scheduleScaleDownIn(min(quietAwake, c.cfg.ScaleDownDuration))
-		} else {
+		if !quiet {
 			c.ScheduleScaleDown()
+			return c.Pid(), nil
+		}
+		// a client may have promoted the wake already, keep its timer then
+		c.CheckpointRestore.Lock()
+		defer c.CheckpointRestore.Unlock()
+		if c.quiet.Load() {
+			c.scheduleScaleDownIn(min(quietAwake, c.cfg.ScaleDownDuration))
 		}
 		return c.Pid(), nil
 	}

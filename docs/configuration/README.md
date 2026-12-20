@@ -613,3 +613,14 @@ second.
 The original client address is not preserved. Do not rely on client address
 rules for the first connection after a wake up. The reuseport activator still
 connects from localhost.
+
+### Quiet ports
+
+`zeropod.ctrox.dev/quiet-ports: "8000"` marks ports used by a controller that only checks on the container, such as
+the CloudNativePG instance manager. A connection to one wakes the container for 5 seconds without reporting it as
+running, so the pod is not resized. A client on another port turns it into a normal wake. The legacy activator only.
+
+### Waiting for capacity
+
+With `-capacity-request`, `-capacity-wait=20s` makes a restore on a full node wait for room. After the wait a pod
+with volumes is restored anyway and any other pod is evicted. Keep it well under two minutes.
