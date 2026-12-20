@@ -42,18 +42,21 @@ type Container struct {
 	// to restore during checkpoint or the other way around.
 	CheckpointRestore *sync.Mutex
 
-	context          context.Context
-	id               string
-	createOpts       *anypb.Any
-	rootfs           []*types.Mount
-	activator        activator.Activator
-	cfg              *v1.Config
-	initialProcess   process.Process
-	process          process.Process
-	cgroup           any
-	logFIFOs         []*os.File
-	logFIFOsMu       sync.Mutex
-	scaledDown       atomic.Bool
+	context        context.Context
+	id             string
+	createOpts     *anypb.Any
+	rootfs         []*types.Mount
+	activator      activator.Activator
+	cfg            *v1.Config
+	initialProcess process.Process
+	process        process.Process
+	cgroup         any
+	logFIFOs       []*os.File
+	logFIFOsMu     sync.Mutex
+	scaledDown     atomic.Bool
+	// quiet is set while the container is awake only because a quiet port was
+	// connected to. The manager is not told, so the pod is left as it was.
+	quiet            atomic.Bool
 	execs            map[string]struct{}
 	execsMu          sync.Mutex
 	dryRunScaledDown bool
@@ -230,7 +233,35 @@ func (c *Container) scheduleScaleDownIn(in time.Duration) {
 	c.scaleDownTimer.Reset(in)
 }
 
+// promote turns a quiet wake into a normal one, reporting it as running.
+func (c *Container) promote() {
+	if c.quiet.CompareAndSwap(true, false) {
+		c.sendEvent(c.Status())
+		c.ScheduleScaleDown()
+	}
+}
+
+// quietCheck puts a quietly woken container back to sleep, unless a client has
+// connected to one of its own ports since.
+func (c *Container) quietCheck() {
+	last, err := c.lastActivity()
+	if err == nil && c.metrics.LastRestore != nil && last.After(c.metrics.LastRestore.AsTime()) {
+		c.promote()
+		return
+	}
+	if err := c.scaleDown(c.context); err != nil {
+		log.G(c.context).Warnf("sleeping again after a quiet wake failed: %s", err)
+		c.promote()
+		return
+	}
+	c.quiet.Store(false)
+}
+
 func (c *Container) scaleDownCheck() {
+	if c.quiet.Load() {
+		c.quietCheck()
+		return
+	}
 	if !c.activator.Started() {
 		c.scaleDownTimer.Reset(c.initRetry())
 		log.G(c.context).Infof("activator not ready, delaying scale down by %s", c.initBackoff)
@@ -320,6 +351,9 @@ func (c *Container) setPhase(phase v1.ContainerPhase, duration time.Duration) {
 
 func (c *Container) setPhaseNotify(phase v1.ContainerPhase, duration time.Duration) {
 	c.setPhase(phase, duration)
+	if c.quiet.Load() {
+		return
+	}
 	if duration != 0 {
 		switch phase {
 		case v1.ContainerPhase_RUNNING:
@@ -547,7 +581,8 @@ func (c *Container) initActivator(ctx context.Context) error {
 
 	if c.activator == nil && !c.cfg.ReuseportActivator {
 		log.G(ctx).Info("using legacy activator")
-		act, err := activator.NewServer(ctx, c.netNS, c.detectProbe(ctx), c.restoreHandler(c.context))
+		act, err := activator.NewServer(ctx, c.netNS, c.detectProbe(ctx), c.restoreHandler(c.context),
+			activator.QuietRestore(c.cfg.QuietPorts, c.wakeHandler(c.context, true)))
 		if err != nil {
 			return err
 		}
@@ -678,9 +713,16 @@ func (c *Container) startActivator(ctx context.Context, ports ...uint16) error {
 	return nil
 }
 
+// quietAwake is how long a quiet wake lasts, enough to answer a status request.
+const quietAwake = 5 * time.Second
+
 func (c *Container) restoreHandler(ctx context.Context) activator.RestoreHook {
+	return c.wakeHandler(ctx, false)
+}
+
+func (c *Container) wakeHandler(ctx context.Context, quiet bool) activator.RestoreHook {
 	return func() (int, error) {
-		restoredContainer, _, err := c.Restore(ctx)
+		restoredContainer, _, err := c.restoreAs(ctx, quiet)
 		if err != nil {
 			if errors.Is(err, ErrAlreadyRestored) {
 				log.G(ctx).Info("container is already restored, ignoring request")
@@ -698,7 +740,11 @@ func (c *Container) restoreHandler(ctx context.Context) activator.RestoreHook {
 			return 0, err
 		}
 		c.Container = restoredContainer
-		c.ScheduleScaleDown()
+		if quiet && c.cfg.ScaleDownDuration != 0 {
+			c.scheduleScaleDownIn(min(quietAwake, c.cfg.ScaleDownDuration))
+		} else {
+			c.ScheduleScaleDown()
+		}
 		return c.Pid(), nil
 	}
 }
@@ -711,6 +757,9 @@ func (c *Container) lastActivity() (time.Time, error) {
 	}
 	act := []time.Time{}
 	for _, port := range c.cfg.Ports {
+		if slices.Contains(c.cfg.QuietPorts, port) {
+			continue
+		}
 		last, err := c.activator.LastActivity(port)
 		if err != nil {
 			if errors.Is(err, activator.NoActivityRecordedErr{}) {

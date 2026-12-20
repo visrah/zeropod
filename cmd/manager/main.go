@@ -63,6 +63,7 @@ var (
 	capacityEvictionThresholdMem = flag.Float64("capacity-eviction-threshold-memory", 1.0, "the threshold for memory when capacity eviction starts. Overrides generic threshold.")
 	capacitySystemMemory         = flag.Bool("capacity-system-memory", false, "use system memory instead of pod requests for capacity tracking")
 	capacityReservationTTL       = flag.Duration("capacity-restore-reservation-ttl", 3*time.Second, "how long the memory of an admitted restore is added to the system memory usage before it is expected to show up in it.")
+	capacityWait                 = flag.Duration("capacity-wait", 0, "how long a restore waits for room on a full node before the pod is evicted. Pods with volumes are never evicted, they are restored after the wait. Zero evicts at once.")
 	denyDeletionRestore          = flag.Bool("deny-deletion-restore", false, "deny restoring containers of pods that are being deleted")
 
 	snapshotGC = flag.Bool("snapshot-gc", false,
@@ -253,6 +254,7 @@ func main() {
 		}),
 		node.CapacityTracker(cap),
 		node.DenyDeletionRestore(*denyDeletionRestore),
+		node.CapacityWait(*capacityWait),
 	)
 	if err != nil {
 		log.Error("creating node server", "err", err)

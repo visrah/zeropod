@@ -44,6 +44,12 @@ var (
 // retry without the checkpoint and disable checkpointing for the rest of the
 // container lifetime.
 func (c *Container) Restore(ctx context.Context) (*runc.Container, process.Process, error) {
+	return c.restoreAs(ctx, false)
+}
+
+// restoreAs restores the container, quietly if only a quiet port asked for it.
+// A normal request for a quietly awake container makes it a normal wake.
+func (c *Container) restoreAs(ctx context.Context, quiet bool) (*runc.Container, process.Process, error) {
 	c.CheckpointRestore.Lock()
 	defer c.CheckpointRestore.Unlock()
 
@@ -57,8 +63,12 @@ func (c *Container) Restore(ctx context.Context) (*runc.Container, process.Proce
 	}
 
 	if !c.ScaledDown() {
+		if !quiet {
+			c.promote()
+		}
 		return nil, nil, ErrAlreadyRestored
 	}
+	c.quiet.Store(quiet)
 	resp, err := c.restoreCapacityRequest(ctx)
 	if err != nil {
 		// log the error but continue with restoring

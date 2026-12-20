@@ -104,6 +104,14 @@ func DenyDeletionRestore(deny bool) ServerOption {
 	}
 }
 
+// CapacityWait makes a restore wait this long for room before its pod is
+// evicted, and never evicts a pod that has volumes. Zero evicts at once.
+func CapacityWait(d time.Duration) ServerOption {
+	return func(ns *nodeService) {
+		ns.capacityWait = d
+	}
+}
+
 // NewServer starts a node server with two listeners:
 // * Unix socket serving ttrpc for the shims to connect to it locally
 // * TCP+TLS socket serving the gRPC image service to allow the other node
@@ -251,6 +259,7 @@ type nodeService struct {
 	cap                    capacity.Tracker
 	evicted                evictedPods
 	denyDeletionRestore    bool
+	capacityWait           time.Duration
 	admitMu                sync.Mutex
 }
 
@@ -333,14 +342,44 @@ func (ns *nodeService) RestoreCapacity(ctx context.Context, req *nodev1.RestoreC
 
 	log.Debug("container resources", "cpu", res.Cpu(), "mem", res.Memory(), "use_checkpoint_memory", ns.cap.UseCheckpointMemory())
 	key := capacity.NewRestoreKey(pod, req.PodInfo.ContainerName)
-	if ns.admitRestore(key, res) {
+	if ns.admitWithin(ctx, key, res) {
 		log.Debug("node has enough capacity to restore",
 			"cpu", ns.cap.Capacity(corev1.ResourceCPU),
 			"mem", ns.cap.Capacity(corev1.ResourceMemory),
 		)
 		return &nodev1.RestoreCapacityResponse{Allowed: true}, nil
 	}
+	if ns.capacityWait > 0 && hasVolumes(pod) {
+		log.Info("no room after waiting, restoring anyway as the pod has volumes")
+		return &nodev1.RestoreCapacityResponse{Allowed: true}, nil
+	}
 	return ns.evictPod(ctx, req, pod)
+}
+
+// capacityPoll is how often a waiting restore looks for room again.
+const capacityPoll = 500 * time.Millisecond
+
+// admitWithin admits the restore as soon as there is room, waiting up to the
+// capacity wait for it.
+func (ns *nodeService) admitWithin(ctx context.Context, key capacity.RestoreKey, res corev1.ResourceList) bool {
+	deadline := time.After(ns.capacityWait)
+	for !ns.admitRestore(key, res) {
+		select {
+		case <-ctx.Done():
+			return false
+		case <-deadline:
+			return false
+		case <-time.After(capacityPoll):
+		}
+	}
+	return true
+}
+
+// hasVolumes reports whether deleting the pod would mean moving stored data.
+func hasVolumes(pod *corev1.Pod) bool {
+	return slices.ContainsFunc(pod.Spec.Volumes, func(v corev1.Volume) bool {
+		return v.PersistentVolumeClaim != nil || v.HostPath != nil || v.Ephemeral != nil
+	})
 }
 
 func (ns *nodeService) evictPod(ctx context.Context, req *nodev1.RestoreCapacityRequest, pod *corev1.Pod) (*nodev1.RestoreCapacityResponse, error) {

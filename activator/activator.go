@@ -36,6 +36,8 @@ type Server struct {
 	wg              sync.WaitGroup
 	connHook        ConnHook
 	restoreHook     RestoreHook
+	quietHook       RestoreHook
+	quietPorts      []uint16
 	connectTimeout  time.Duration
 	proxyTimeout    time.Duration
 	stopCtx         context.Context // canceled by Stop, ends all proxied connections
@@ -58,6 +60,20 @@ type RestoreHook func() (int, error)
 
 type Option func(s *Server)
 
+// QuietRestore makes connections to ports call hook instead of the restore hook.
+func QuietRestore(ports []uint16, hook RestoreHook) Option {
+	return func(s *Server) {
+		s.quietPorts, s.quietHook = ports, hook
+	}
+}
+
+func (s *Server) hookFor(port uint16) RestoreHook {
+	if s.quietHook != nil && slices.Contains(s.quietPorts, port) {
+		return s.quietHook
+	}
+	return s.restoreHook
+}
+
 func NewServer(ctx context.Context, nn ns.NetNS, connHook ConnHook, restoreHook RestoreHook, opts ...Option) (*Server, error) {
 	stopCtx, stopCancel := context.WithCancel(context.Background())
 	s := &Server{
@@ -70,6 +86,9 @@ func NewServer(ctx context.Context, nn ns.NetNS, connHook ConnHook, restoreHook 
 		sandboxPid:     parsePidFromNetNS(nn),
 		connHook:       connHook,
 		restoreHook:    restoreHook,
+	}
+	for _, opt := range opts {
+		opt(s)
 	}
 	return s, nil
 }
@@ -202,6 +221,7 @@ func (s *Server) SetConnectTimeout(d time.Duration) {
 func (s *Server) ForwardToTarget(_ context.Context, addr string) error {
 	// disable restore hook, we still want to intercept probes
 	s.restoreHook = func() (int, error) { return 0, nil }
+	s.quietHook = nil
 	s.targetAddr = addr
 	s.forwardToTarget = true
 	return nil
@@ -325,7 +345,7 @@ func (s *Server) handleConnection(ctx context.Context, netConn net.Conn, port ui
 		}
 	}()
 
-	if _, err := s.restoreHook(); err != nil {
+	if _, err := s.hookFor(port)(); err != nil {
 		log.G(ctx).Errorf("restoreHook: %s", err)
 		return
 	}

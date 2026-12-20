@@ -41,6 +41,7 @@ const (
 	StopTimeoutAnnotationKey         = "zeropod.ctrox.dev/stop-timeout"
 	CPUActivityAnnotationKey         = "zeropod.ctrox.dev/cpu-activity-threshold"
 	RestoreCPUBoostAnnotationKey     = "zeropod.ctrox.dev/restore-cpu-boost"
+	QuietPortsAnnotationKey          = "zeropod.ctrox.dev/quiet-ports"
 	CRIContainerNameAnnotation       = "io.kubernetes.cri.container-name"
 	CRIContainerTypeAnnotation       = "io.kubernetes.cri.container-type"
 	CRIPodNameAnnotation             = "io.kubernetes.cri.sandbox-name"
@@ -87,14 +88,19 @@ var ContainerdAnnotations = []string{
 	StopTimeoutAnnotationKey,
 	CPUActivityAnnotationKey,
 	RestoreCPUBoostAnnotationKey,
+	QuietPortsAnnotationKey,
 	"io.containerd.runc.v2.group",
 }
 
 type AnnotationConfig struct {
 	ZeropodContainerNames []string
 	Ports                 []uint16
-	ScaleDownDuration     time.Duration
-	DisableCheckpointing  bool
+	// QuietPorts are ports of a controller that checks on the container, not of
+	// clients. A connection to one wakes the container for a few seconds without
+	// reporting it as running, and does not count as activity.
+	QuietPorts           []uint16
+	ScaleDownDuration    time.Duration
+	DisableCheckpointing bool
 	// RestoreCPUBoost lifts the CPU limit of the container while it is
 	// restored and for this long after. Zero keeps the limit in place.
 	RestoreCPUBoost       time.Duration
@@ -353,6 +359,11 @@ func NewConfig(ctx context.Context, spec *specs.Spec) (*Config, error) {
 			return nil, err
 		}
 	}
+	quietPorts, err := parsePortList(spec.Annotations[QuietPortsAnnotationKey])
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", QuietPortsAnnotationKey, err)
+	}
+
 	cfg := &Config{
 		TrackerIgnoreLocalhost:   DefaultTrackerIgnoreLocalhost,
 		CapacityRequest:          DefaultCapacityRequest,
@@ -373,6 +384,7 @@ func NewConfig(ctx context.Context, spec *specs.Spec) (*Config, error) {
 
 	cfg.AnnotationConfig = AnnotationConfig{
 		Ports:                 containerPorts,
+		QuietPorts:            quietPorts,
 		ScaleDownDuration:     dur,
 		DisableCheckpointing:  disableCheckpointing,
 		RestoreCPUBoost:       restoreCPUBoost,
@@ -505,4 +517,20 @@ func ParseSignal(name string) (os.Signal, error) {
 		return sig, nil
 	}
 	return nil, fmt.Errorf("unsupported stop signal %q", name)
+}
+
+// parsePortList parses a comma separated list of ports, empty means none.
+func parsePortList(v string) ([]uint16, error) {
+	if v == "" {
+		return nil, nil
+	}
+	var ports []uint16
+	for _, part := range strings.Split(v, ",") {
+		port, err := strconv.ParseUint(strings.TrimSpace(part), 10, 16)
+		if err != nil {
+			return nil, fmt.Errorf("invalid port %q: %w", part, err)
+		}
+		ports = append(ports, uint16(port))
+	}
+	return ports, nil
 }
