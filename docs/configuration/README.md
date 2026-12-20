@@ -585,6 +585,15 @@ cycles each, wake from page cache):
 | acceleration 1 | 9 MiB | 246, 279, 315 ms | 133, 100, 134 ms |
 | acceleration 16 | 11 MiB | 221, 273, 256 ms | 149, 109, 128 ms |
 
+It is not a win for every workload. The same setting (acceleration 16) on other
+databases, four cycles each, warm wakes in first reply time: Postgres 90-112 ms
+against 64-67 ms without compression (and a dump of 140-158 ms against 103-127
+ms), MariaDB 94-126 ms against 88-110 ms, Valkey 58-74 ms against 69-93 ms. Data
+was intact in all of them. Small snapshots do not gain from compression and
+pay for the extra work, so it pays off for databases with a large resident
+memory like MySQL, and should stay off for small Postgres or Valkey pods. The
+setting is per node, not per pod, so enable it on nodes that run the large ones.
+
 The disk was not a real SSD or NVMe, the spread between runs is large and the
 numbers show the trend, not exact gains. A smaller snapshot also reads faster
 from a slow disk when it is not in the page cache, which this test did not
