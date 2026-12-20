@@ -563,16 +563,32 @@ to 67-79 ms, and the first reply from 122-135 ms to 91-106 ms. If your nodes
 already have a tmpfs `/run`, the cache already works there and this changes
 nothing. Check with `ls /run/criu.kdat` on a node that has woken a container.
 
-### Compressed snapshots (experimental)
+### Compressed snapshots
 
-Newer CRIU (the development branch, after 4.2.1) can compress memory pages with
-LZ4 (`compress` in `/etc/criu/default.conf`) and skips pages that are all zeros.
-Database memory is mostly zeros. On a test node a MariaDB snapshot went from
-91 MiB to 3 MiB. Warm wakes did not change. Cold wakes (image not in page cache)
-of MySQL improved from 252/255/418 ms to 213/215/195 ms. It needs a CRIU build
-from the development branch with `liblz4-dev`, and our `socket-uid` and
-`rpc-ps-address` patches are already part of that branch. It is not enabled by
-default because it is a development branch and has not had a long soak test.
+The installer flag `-criu-compress` makes CRIU compress the memory pages of
+a checkpoint with LZ4, skip pages that are all zeros and restore them with
+several threads (`compress`, `compress-acceleration`, `decompress-threads 0`
+in `/etc/criu/default.conf`). It is off by default. It needs the CRIU build of
+this project (it is built with LZ4).
+
+`-criu-compress-acceleration` (default 16) trades compression ratio for dump
+speed. 1 compresses best but the dump of a MySQL took about 30 ms longer than
+without compression on a test node. 16 and higher dumped as fast as no
+compression at all.
+
+Measured on a test node (virtual disk, 4 CPUs, MySQL with 5000 rows, three
+cycles each, wake from page cache):
+
+| setting | snapshot | dump | CRIU restore as seen by the shim |
+|---|---|---|---|
+| off | 184 MiB | 232, 235, 288 ms | 147, 173, 200 ms |
+| acceleration 1 | 9 MiB | 246, 279, 315 ms | 133, 100, 134 ms |
+| acceleration 16 | 11 MiB | 221, 273, 256 ms | 149, 109, 128 ms |
+
+The disk was not a real SSD or NVMe, the spread between runs is large and the
+numbers show the trend, not exact gains. A smaller snapshot also reads faster
+from a slow disk when it is not in the page cache, which this test did not
+measure. Try it on one node first.
 
 ## Source address of the connection that wakes a container
 

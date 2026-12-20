@@ -44,6 +44,8 @@ var (
 	installTimeout         = flag.Duration("timeout", time.Minute, "duration the installer waits for the installation to complete")
 	versionFlag            = flag.Bool("version", false, "output version and exit")
 	trackerIgnoreLocalhost = flag.Bool("tracker-ignore-localhost", v1.DefaultTrackerIgnoreLocalhost, "set to ignore traffic from localhost in socket tracker")
+	criuCompress           = flag.Bool("criu-compress", false, "compress the memory of checkpointed containers with LZ4 and restore it with several threads. Smaller snapshots and faster restores, needs a CRIU build with LZ4 (the default zeropod CRIU image has it).")
+	criuCompressAccel      = flag.Int("criu-compress-acceleration", defaultCompressAcceleration, "LZ4 acceleration used with -criu-compress. Higher is faster to dump and compresses less. 1 is slowest, 16 is as fast to dump as no compression.")
 	capacityRequest        = flag.Bool("capacity-request", v1.DefaultCapacityRequest, "enable shim to make a capacity request before restoring")
 	forwardConnectTimeout  = flag.Duration("forward-connect-timeout", time.Duration(v1.DefaultForwardConnectTimeout), "configures the connect timeout used for forwarding")
 	reuseportActivator     = flag.Bool("reuseport-activator", v1.DefaultReuseportActivator, "enable the new reuseport activator")
@@ -83,10 +85,11 @@ const (
 skip-in-flight
 network-lock skip
 `
-	defaultOptPath    = "/opt/zeropod"
-	containerdOptKey  = "io.containerd.internal.v1.opt"
-	zeropodRuntimeKey = "containerd.runtimes.zeropod"
-	optPlugin         = `
+	defaultCompressAcceleration = 16
+	defaultOptPath              = "/opt/zeropod"
+	containerdOptKey            = "io.containerd.internal.v1.opt"
+	zeropodRuntimeKey           = "containerd.runtimes.zeropod"
+	optPlugin                   = `
 [plugins."io.containerd.internal.v1.opt"]
   path = "%s"
 `
@@ -212,7 +215,7 @@ func installCriu(ctx context.Context) error {
 		return err
 	}
 
-	if err := os.WriteFile(criuConfigFile, []byte(criuConfig), 0644); err != nil {
+	if err := os.WriteFile(criuConfigFile, []byte(criuConfigFor(*criuCompress, *criuCompressAccel)), 0644); err != nil {
 		return err
 	}
 
@@ -1003,4 +1006,17 @@ func updateConfiguredRuntimeV1(runtime containerRuntime, containerdConfig string
 	}
 	log.Printf("updated pod annotations in %s, containerd has to be restarted", target)
 	return true, nil
+}
+
+// criuConfigFor returns the content of the CRIU config file. With compress
+// the memory pages are LZ4 compressed and decompressed with as many threads
+// as the node has CPUs available (decompress-threads 0 is auto).
+func criuConfigFor(compress bool, acceleration int) string {
+	if !compress {
+		return criuConfig
+	}
+	if acceleration < 1 {
+		acceleration = defaultCompressAcceleration
+	}
+	return criuConfig + fmt.Sprintf("compress\ncompress-acceleration %d\ndecompress-threads 0\n", acceleration)
 }

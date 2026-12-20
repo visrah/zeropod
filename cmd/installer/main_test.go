@@ -441,3 +441,11 @@ func mustAnnotationsToml() string {
 	}
 	return s
 }
+
+func TestCriuConfigFor(t *testing.T) {
+	assert.Equal(t, criuConfig, criuConfigFor(false, 16))
+	got := criuConfigFor(true, 8)
+	assert.Contains(t, got, "tcp-close\n")
+	assert.Contains(t, got, "compress\ncompress-acceleration 8\ndecompress-threads 0\n")
+	assert.Contains(t, criuConfigFor(true, 0), "compress-acceleration 16\n")
+}
