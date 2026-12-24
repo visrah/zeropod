@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -325,6 +326,12 @@ func deployNode(t testing.TB, ctx context.Context, cfg *rest.Config, c client.Cl
 		if err := c.Create(ctx, obj); err != nil {
 			return err
 		}
+		// before the daemonset whose installer pulls with it
+		if obj.GetKind() == "Namespace" {
+			if err := createRegistrySecret(ctx, c, obj.GetName()); err != nil {
+				return err
+			}
+		}
 	}
 
 	// wait for node pod to be running
@@ -352,6 +359,21 @@ func deployNode(t testing.TB, ctx context.Context, cfg *rest.Config, c client.Cl
 	}
 
 	return nil
+}
+
+// createRegistrySecret lets the installer pull the CRIU image from a private
+// registry, if credentials are given.
+func createRegistrySecret(ctx context.Context, c client.Client, namespace string) error {
+	user, token := os.Getenv("E2E_REGISTRY_USER"), os.Getenv("E2E_REGISTRY_TOKEN")
+	if token == "" {
+		return nil
+	}
+	auth := base64.StdEncoding.EncodeToString([]byte(user + ":" + token))
+	return c.Create(ctx, &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: "zeropod-registry-auth", Namespace: namespace},
+		Type:       corev1.SecretTypeDockerConfigJson,
+		StringData: map[string]string{corev1.DockerConfigJsonKey: fmt.Sprintf(`{"auths":{"ghcr.io":{"auth":%q}}}`, auth)},
+	})
 }
 
 // logNodePod says why a node pod didn't come up, the cluster is gone after the

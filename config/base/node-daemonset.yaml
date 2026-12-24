@@ -33,6 +33,10 @@ spec:
               name: zeropod-opt
             - mountPath: /run/systemd
               name: systemd-run
+            # optional credentials to pull the CRIU image with
+            - mountPath: /etc/zeropod-registry
+              name: registry-auth
+              readOnly: true
             - mountPath: /etc/criu
               name: criu-etc
             - mountPath: /tls
@@ -106,6 +110,10 @@ spec:
       tolerations:
         - operator: Exists
       volumes:
+        - name: registry-auth
+          secret:
+            secretName: zeropod-registry-auth
+            optional: true
         - name: hostroot
           hostPath:
             path: /

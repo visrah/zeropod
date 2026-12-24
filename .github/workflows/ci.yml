@@ -131,3 +131,6 @@ jobs:
 
       - name: e2e
         run: make test-e2e
+        env:
+          E2E_REGISTRY_USER: ${{ github.actor }}
+          E2E_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}

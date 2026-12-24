@@ -197,7 +197,11 @@ func installCriu(ctx context.Context) error {
 		return err
 	}
 
-	image, err := client.Pull(ctx, *criuImage)
+	opts, err := pullOpts(registryAuthFile)
+	if err != nil {
+		return err
+	}
+	image, err := client.Pull(ctx, *criuImage, opts...)
 	if err != nil {
 		return err
 	}
