@@ -452,44 +452,49 @@ func (s *Server) connect(ctx context.Context, port uint16, remoteAddr *net.TCPAd
 	ticker := time.NewTicker(time.Millisecond)
 	defer ticker.Stop()
 	start := time.Now()
-	for {
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-ticker.C:
-			if time.Since(start) > s.connectTimeout {
-				return nil, fmt.Errorf("timeout dialing process")
+	// the app usually accepts by now, so the first try does not wait for a tick
+	for first := true; ; first = false {
+		if !first {
+			select {
+			case <-ctx.Done():
+			case <-ticker.C:
 			}
-			if s.forwardToTarget {
-				s.forwardLastConn = time.Now()
-			}
-			if usePodIP && time.Since(start) > loopbackFallbackAfter {
-				// The app only listens on loopback, the pod address never
-				// accepts. Fall back so the connection is not lost.
-				log.G(ctx).Warnf("app does not accept on %s, falling back to loopback", backendAddr)
-				backendAddr = loopback
-				dialer.LocalAddr = loopbackFor(remoteAddr.IP.To4() == nil, 0)
-				usePodIP = false
-			}
-			if err := s.ns.Do(func(_ ns.NetNS) error {
-				var err error
-				backendConn, err = dialer.Dial("tcp", backendAddr.String())
-				return err
-			}); err != nil {
-				var serr syscall.Errno
-				if errors.As(err, &serr) && serr == syscall.ECONNREFUSED {
-					// executed program might not be ready yet, so retry in a bit.
-					continue
-				}
-				var operr *net.OpError
-				if errors.As(err, &operr) && operr.Temporary() {
-					continue
-				}
-				return nil, fmt.Errorf("unable to connect to process: %s", err)
-			}
-
-			return backendConn, nil
 		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if time.Since(start) > s.connectTimeout {
+			return nil, fmt.Errorf("timeout dialing process")
+		}
+		if s.forwardToTarget {
+			s.forwardLastConn = time.Now()
+		}
+		if usePodIP && time.Since(start) > loopbackFallbackAfter {
+			// The app only listens on loopback, the pod address never
+			// accepts. Fall back so the connection is not lost.
+			log.G(ctx).Warnf("app does not accept on %s, falling back to loopback", backendAddr)
+			backendAddr = loopback
+			dialer.LocalAddr = loopbackFor(remoteAddr.IP.To4() == nil, 0)
+			usePodIP = false
+		}
+		if err := s.ns.Do(func(_ ns.NetNS) error {
+			var err error
+			backendConn, err = dialer.Dial("tcp", backendAddr.String())
+			return err
+		}); err != nil {
+			var serr syscall.Errno
+			if errors.As(err, &serr) && serr == syscall.ECONNREFUSED {
+				// executed program might not be ready yet, so retry in a bit.
+				continue
+			}
+			var operr *net.OpError
+			if errors.As(err, &operr) && operr.Temporary() {
+				continue
+			}
+			return nil, fmt.Errorf("unable to connect to process: %s", err)
+		}
+
+		return backendConn, nil
 	}
 }
 

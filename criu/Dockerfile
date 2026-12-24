@@ -16,7 +16,7 @@ WORKDIR /workspace
 # the workflows, the installer and manager defaults and config/production). A test
 # in cmd/installer checks that they all agree.
 ARG CRIU_REPO=https://github.com/visrah/criu.git
-ARG CRIU_REF=edf41c4dcdb2266d2557969286848ff65b22552d
+ARG CRIU_REF=1448bb6c0f76b447588e0d8f50b6be6d7c09bdcd
 ARG CRIU_PATCHES=false
 RUN git clone $CRIU_REPO criu
 WORKDIR /workspace/criu

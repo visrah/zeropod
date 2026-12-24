@@ -57,6 +57,8 @@ jobs:
           grep -q "${ref:0:9}" /tmp/version
 
       - name: Compare
+        # bash, not the default shell, for pipefail: tee must not hide a failure
+        shell: bash
         run: |
           uname -r
           stat -fc %T /sys/fs/cgroup

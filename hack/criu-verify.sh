@@ -1,12 +1,24 @@
 #!/bin/bash
 # Compares two CRIU binaries with bare runc: tmpfs content survives a
 # checkpoint and restore in every old/new combination, and how long both take.
+# Also restores a process tree with compressed memory images many times over,
+# which needs the new binary's decompression threads to stay off its pids.
 # usage (as root): hack/criu-verify.sh old-criu new-criu
 set -euo pipefail
 OLD=$(realpath "$1")
 NEW=$(realpath "$2")
 work=$(mktemp -d)
-trap 'runc delete -f verify >/dev/null 2>&1 || true; rm -rf "$work"' EXIT
+criu_conf=/etc/criu/default.conf
+cleanup() {
+	runc delete -f verify >/dev/null 2>&1 || true
+	if [ -e "$work/default.conf" ]; then
+		cp "$work/default.conf" "$criu_conf"
+	elif [ -e "$work/no-conf" ]; then
+		rm -f "$criu_conf"
+	fi
+	rm -rf "$work"
+}
+trap cleanup EXIT
 mkdir -p /dev/shm/zeropod "$work/bin" "$work/bundle/rootfs/t"
 cd "$work"
 export PATH="$work/bin:$PATH"
@@ -61,6 +73,44 @@ int main(void)
 }
 APP
 gcc -O2 -static app.c -o bundle/rootfs/app
+cat >tree.c <<'APP'
+#include <fcntl.h>
+#include <stdio.h>
+#include <unistd.h>
+#include <sys/mman.h>
+/* pid 1 with many children, each checking its own compressible memory */
+static unsigned long hash(const unsigned long *p, size_t n)
+{
+	unsigned long x = 14695981039346656037UL;
+	while (n--)
+		x = (x ^ *p++) * 1099511628211UL;
+	return x;
+}
+int main(void)
+{
+	for (int i = 0; i < 30; i++) {
+		if (fork() == 0) {
+			size_t size = 4 << 20;
+			char *p = mmap(0, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+			char name[32];
+			for (size_t o = 0; o < size; o += 64)
+				sprintf(p + o, "child %d line %zu", i, o);
+			unsigned long first = hash((void *)p, size / 8);
+			snprintf(name, sizeof(name), "/sum.%d", i);
+			for (;;) {
+				if (hash((void *)p, size / 8) == first) {
+					int fd = open(name, O_WRONLY | O_CREAT, 0644);
+					close(fd);
+				}
+				usleep(100000);
+			}
+		}
+	}
+	for (;;)
+		pause();
+}
+APP
+gcc -O2 -static tree.c -o bundle/rootfs/tree
 (cd bundle && runc spec)
 python3 -I - <<'PY'
 import json
@@ -125,6 +175,81 @@ for pair in "new new" "new old" "old new"; do
 		failed=1
 	fi
 done
+
+# compression with automatic decompression threads, on a tree of processes
+mkdir -p "$(dirname "$criu_conf")"
+if [ -e "$criu_conf" ]; then cp "$criu_conf" "$work/default.conf"; else touch "$work/no-conf"; fi
+printf 'compress\ndecompress-threads 0\n' >>"$criu_conf"
+args() {
+	python3 -I -c 'import json,sys;c=json.load(open("bundle/config.json"));c["process"]["args"]=[sys.argv[1]];json.dump(c,open("bundle/config.json","w"))' "$1"
+}
+args /tree
+use "$NEW"
+start
+dump
+bad=0
+for _ in $(seq 30); do
+	runc delete -f verify >/dev/null 2>&1 || true
+	rm -f bundle/rootfs/sum.*
+	ok=0
+	if runc restore -d --image-path "$work/img" --work-path "$work/log" --bundle bundle verify </dev/null >/dev/null 2>&1; then
+		for _ in $(seq 100); do
+			[ "$(find bundle/rootfs -maxdepth 1 -name 'sum.*' | wc -l)" = 30 ] && ok=1 && break
+			sleep 0.1
+		done
+	fi
+	[ "$ok" = 1 ] || bad=$((bad + 1))
+done
+echo "compressed process tree: $bad of 30 restores failed or lost memory content"
+[ "$bad" = 0 ] || failed=1
+if [ -e "$work/default.conf" ]; then cp "$work/default.conf" "$criu_conf"; else rm -f "$criu_conf"; fi
+args /app
+
+# the same without a pid namespace of its own, with bare criu inside a private
+# one, where workers can't be kept above the image's ids and must not start
+cat >nopidns.sh <<'CASE'
+# usage: nopidns.sh criu: runs as pid 1 of a new pid namespace
+set -e
+mkdir -p img2
+rm -f sum/* img2/*
+echo 1000 >/proc/sys/kernel/ns_last_pid
+setsid ./tree-host </dev/null >/dev/null 2>&1 &
+sleep 2
+root=$(pgrep -o -x -f ./tree-host)
+"$1" dump -t "$root" -D "$PWD/img2" -o dump.log
+bad=0
+for i in $(seq 30); do
+	rm -f sum/*
+	# leaves the next free ids just below the image's
+	echo $((root - 4 - i % 6)) >/proc/sys/kernel/ns_last_pid
+	ok=0
+	if "$1" restore -d -D "$PWD/img2" -o restore.log </dev/null >/dev/null 2>&1; then
+		for _ in $(seq 100); do
+			[ "$(find sum -name 'sum.*' | wc -l)" = 30 ] && ok=1 && break
+			sleep 0.1
+		done
+		kill -9 -- "-$root"
+		while wait -n 2>/dev/null || pgrep -x -f ./tree-host >/dev/null; do sleep 0.05; done
+	fi
+	[ "$ok" = 1 ] || bad=$((bad + 1))
+done
+echo "compressed process tree without a pid namespace: $bad of 30 restores failed or lost memory content"
+[ "$bad" = 0 ]
+CASE
+mkdir -p sum
+sed 's#"/sum.%d"#"sum/sum.%d"#' tree.c >tree-host.c
+gcc -O2 tree-host.c -o tree-host
+cat >reap.py <<'PY'
+import os, subprocess, sys
+main = subprocess.Popen(sys.argv[1:])
+while True:
+    pid, status = os.wait()
+    if pid == main.pid:
+        sys.exit(os.waitstatus_to_exitcode(status))
+PY
+printf 'compress\ndecompress-threads 0\n' >>"$criu_conf"
+unshare --pid --fork --mount-proc python3 -I reap.py bash nopidns.sh "$(realpath "$NEW")" || failed=1
+if [ -e "$work/default.conf" ]; then cp "$work/default.conf" "$criu_conf"; else rm -f "$criu_conf"; fi
 
 : >times
 for _ in 1 2 3 4; do

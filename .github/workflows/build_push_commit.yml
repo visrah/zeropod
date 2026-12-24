@@ -11,7 +11,7 @@ env:
   INSTALLER_IMAGE_NAME: zeropod-installer
   MANAGER_IMAGE_NAME: zeropod-manager
   CRIU_IMAGE_NAME: zeropod-criu
-  CRIU_TAG: v4.2.1-visrah.4
+  CRIU_TAG: v4.2.1-visrah.5
 
 jobs:
   push_to_registry:
