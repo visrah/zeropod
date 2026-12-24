@@ -63,8 +63,12 @@ import (
 )
 
 const (
-	installerImage      = "ghcr.io/visrah/zeropod-installer:dev"
-	managerImage        = "ghcr.io/visrah/zeropod-manager:dev"
+	installerImage = "ghcr.io/visrah/zeropod-installer:dev"
+	managerImage   = "ghcr.io/visrah/zeropod-manager:dev"
+	// built and loaded like the others, so the tests don't depend on what is
+	// published
+	freezerImage        = "ghcr.io/visrah/zeropod-freezer:latest"
+	freezerDockerfile   = "../cmd/freezer/Dockerfile"
 	installerDockerfile = "../cmd/installer/Dockerfile"
 	managerDockerfile   = "../cmd/manager/Dockerfile"
 	kustomizeDir        = "../config/kind"
@@ -105,6 +109,10 @@ var images = []image{
 	{
 		tag:        managerImage,
 		dockerfile: managerDockerfile,
+	},
+	{
+		tag:        freezerImage,
+		dockerfile: freezerDockerfile,
 	},
 }
 
