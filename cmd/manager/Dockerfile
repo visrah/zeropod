@@ -1,4 +1,4 @@
-ARG CRIU_IMAGE=ghcr.io/visrah/zeropod-criu:v4.2.1-visrah.5
+ARG CRIU_IMAGE=ghcr.io/visrah/zeropod-criu:v4.2.1-visrah.6
 
 FROM --platform=$BUILDPLATFORM golang:1.27 AS builder
 

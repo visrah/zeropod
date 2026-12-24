@@ -205,6 +205,61 @@ echo "compressed process tree: $bad of 30 restores failed or lost memory content
 if [ -e "$work/default.conf" ]; then cp "$work/default.conf" "$criu_conf"; else rm -f "$criu_conf"; fi
 args /app
 
+# a big memory area: read by several threads when the CPU limit leaves room for
+# them, on the old single path under a small limit, the same content both ways
+cat >big.c <<'APP'
+#include <fcntl.h>
+#include <unistd.h>
+#include <sys/mman.h>
+int main(void)
+{
+	size_t n = (256UL << 20) / sizeof(unsigned long);
+	unsigned long *p = mmap(0, n * sizeof(*p), PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	for (size_t i = 0; i < n; i++)
+		p[i] = i * 2654435761UL;
+	for (;;) {
+		size_t i = 0;
+		while (i < n && p[i] == i * 2654435761UL)
+			i++;
+		if (i == n)
+			close(open("/big.ok", O_WRONLY | O_CREAT, 0644));
+		usleep(100000);
+	}
+}
+APP
+gcc -O2 -static big.c -o bundle/rootfs/big
+quota() {
+	python3 -I -c 'import json,sys;c=json.load(open("bundle/config.json"));r=c["linux"].setdefault("resources",{});r.pop("cpu",None);q=int(sys.argv[1]);q and r.__setitem__("cpu",{"quota":q,"period":100000});json.dump(c,open("bundle/config.json","w"))' "$1"
+}
+args /big
+use "$NEW"
+quota 0
+start
+dump
+check_big() {
+	quota "$1"
+	runc delete -f verify >/dev/null 2>&1 || true
+	rm -f bundle/rootfs/big.ok
+	runc restore -d --image-path "$work/img" --work-path "$work/log" --bundle bundle verify </dev/null >/dev/null 2>&1 || true
+	for _ in $(seq 100); do
+		[ -e bundle/rootfs/big.ok ] && break
+		sleep 0.1
+	done
+	threaded=$(grep -c "Reading .* threads" "$work/log/restore.log" || true)
+	if [ -e bundle/rootfs/big.ok ] && [ $((threaded > 0)) = "$2" ]; then
+		echo "256M area, CPU quota $1: content intact, threaded=$2"
+	else
+		echo "256M area, CPU quota $1: DIFFERENT or threaded reads=$threaded, wanted $2"
+		failed=1
+	fi
+}
+[ "$(nproc)" -lt 2 ] || check_big 0 1
+check_big 25000 0
+check_big 150000 0
+runc delete -f verify >/dev/null 2>&1 || true
+quota 0
+args /app
+
 # the same without a pid namespace of its own, with bare criu inside a private
 # one, where workers can't be kept above the image's ids and must not start
 cat >nopidns.sh <<'CASE'

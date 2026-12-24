@@ -11,7 +11,7 @@ env:
   REGISTRY: ghcr.io
   IMAGE_NAMESPACE: visrah
   CRIU_IMAGE_NAME: zeropod-criu
-  CRIU_TAG: v4.2.1-visrah.5
+  CRIU_TAG: v4.2.1-visrah.6
 
 jobs:
   push_to_registry:
