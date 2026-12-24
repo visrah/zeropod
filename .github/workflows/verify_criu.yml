@@ -1,0 +1,63 @@
+name: Verify CRIU image
+
+# Runs the published CRIU image against the one before it with bare runc on a
+# cgroup v2 host: tmpfs content must survive upgrades and rollbacks.
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - criu/**
+      - hack/criu-verify.sh
+      - .github/workflows/verify_criu.yml
+  workflow_dispatch:
+
+env:
+  IMAGE: ghcr.io/visrah/zeropod-criu
+  # the released image before the pinned one, for comparison
+  BASE_TAG: v4.2.1-visrah.2
+
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6.0.2
+        with:
+          persist-credentials: false
+
+      - name: Log in to the Container registry
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: echo "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+
+      - name: Fetch both CRIU images
+        run: |
+          tag=$(sed -n 's/^CRIU_TAG := //p' Makefile)
+          ref=$(sed -n 's/^ARG CRIU_REF=//p' criu/Dockerfile)
+          for i in $(seq 90); do
+            # the image for this commit is built by another workflow
+            if docker pull -q "$IMAGE:$tag"; then break; fi
+            sleep 10
+          done
+          for t in "new $tag" "old $BASE_TAG"; do
+            set -- $t
+            mkdir -p "/tmp/$1"
+            id=$(docker create "$IMAGE:$2" /bin/criu)
+            docker cp "$id:/bin/criu" "/tmp/$1/criu"
+            docker cp "$id:/lib" "/tmp/$1/lib"
+          done
+          sudo cp -n /tmp/new/lib/* /usr/local/lib/
+          sudo ldconfig
+          /tmp/new/criu --version | tee /tmp/version
+          grep -q "${ref:0:9}" /tmp/version
+
+      - name: Compare
+        run: |
+          uname -r
+          stat -fc %T /sys/fs/cgroup
+          sudo hack/criu-verify.sh /tmp/old/criu /tmp/new/criu | tee -a "$GITHUB_STEP_SUMMARY"
