@@ -155,7 +155,7 @@ func setup(t testing.TB) *e2eConfig {
 	require.NoError(t, err)
 
 	t.Log("deploying zeropod-node")
-	if err := deployNode(t, context.Background(), client); err != nil {
+	if err := deployNode(t, context.Background(), cfg, client); err != nil {
 		t.Fatal(err)
 	}
 
@@ -296,7 +296,7 @@ func build() error {
 	return nil
 }
 
-func deployNode(t testing.TB, ctx context.Context, c client.Client) error {
+func deployNode(t testing.TB, ctx context.Context, cfg *rest.Config, c client.Client) error {
 	yml, err := loadManifests()
 	if err != nil {
 		return err
@@ -337,6 +337,11 @@ func deployNode(t testing.TB, ctx context.Context, c client.Client) error {
 	}, 30*time.Second, time.Second, "waiting for zeropod-node pods to be created")
 
 	for _, pod := range nodePods.Items {
+		t.Cleanup(func() {
+			if t.Failed() {
+				logNodePod(t, cfg, c, pod.Name)
+			}
+		})
 		require.Eventually(t, func() bool {
 			if err := c.Get(ctx, objectName(&pod), &pod); err != nil {
 				return false
@@ -347,6 +352,27 @@ func deployNode(t testing.TB, ctx context.Context, c client.Client) error {
 	}
 
 	return nil
+}
+
+// logNodePod says why a node pod didn't come up, the cluster is gone after the
+// test.
+func logNodePod(t testing.TB, cfg *rest.Config, c client.Client, name string) {
+	p := &corev1.Pod{}
+	if err := c.Get(context.Background(), client.ObjectKey{Namespace: "zeropod-system", Name: name}, p); err != nil {
+		t.Logf("node pod %s: %s", name, err)
+		return
+	}
+	clientset, err := kubernetes.NewForConfig(cfg)
+	if err != nil {
+		t.Log(err)
+		return
+	}
+	for _, s := range append(p.Status.InitContainerStatuses, p.Status.ContainerStatuses...) {
+		logs, err := clientset.CoreV1().Pods(p.Namespace).GetLogs(p.Name, &corev1.PodLogOptions{
+			Container: s.Name, TailLines: new(int64(20)),
+		}).DoRaw(context.Background())
+		t.Logf("%s/%s: ready=%t state=%+v logs=%s err=%v", p.Name, s.Name, s.Ready, s.State, logs, err)
+	}
 }
 
 func loadManifests() ([]byte, error) {
