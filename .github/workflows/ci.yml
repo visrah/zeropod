@@ -1,6 +1,12 @@
 name: ci
 
-on: [pull_request, workflow_dispatch]
+on:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      testargs:
+        description: extra arguments for the e2e tests, such as -run=TestMigration
+        default: ""
 
 jobs:
   staticcheck:
@@ -130,7 +136,8 @@ jobs:
           TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - name: e2e
-        run: make test-e2e
+        run: make test-e2e testargs="$TESTARGS"
         env:
+          TESTARGS: ${{ inputs.testargs }}
           E2E_REGISTRY_USER: ${{ github.actor }}
           E2E_REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}

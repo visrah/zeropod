@@ -361,6 +361,30 @@ func deployNode(t testing.TB, ctx context.Context, cfg *rest.Config, c client.Cl
 	return nil
 }
 
+// logDeployment says what state the pods of a deployment were left in.
+func logDeployment(t testing.TB, c client.Client, deploy *appsv1.Deployment) {
+	ctx := context.Background()
+	pods := &corev1.PodList{}
+	if err := c.List(ctx, pods, client.MatchingLabels(deploy.Spec.Selector.MatchLabels)); err != nil {
+		t.Log(err)
+		return
+	}
+	t.Logf("deployment %s has %d pods", deploy.Name, len(pods.Items))
+	events := &corev1.EventList{}
+	if err := c.List(ctx, events); err != nil {
+		t.Log(err)
+	}
+	for _, p := range pods.Items {
+		t.Logf("pod %s on %q: phase=%s conditions=%+v containers=%+v init=%+v", p.Name, p.Spec.NodeName,
+			p.Status.Phase, p.Status.Conditions, p.Status.ContainerStatuses, p.Status.InitContainerStatuses)
+		for _, e := range events.Items {
+			if e.InvolvedObject.Name == p.Name {
+				t.Logf("  event %s: %s", e.Reason, e.Message)
+			}
+		}
+	}
+}
+
 // createRegistrySecret lets the installer pull the CRIU image from a private
 // registry, if credentials are given.
 func createRegistrySecret(ctx context.Context, c client.Client, namespace string) error {
@@ -653,6 +677,11 @@ func createDeployAndWait(t testing.TB, ctx context.Context, c client.Client, dep
 	err := c.Create(ctx, deploy)
 	assert.NoError(t, err)
 	t.Logf("created deployment %s", deploy.Name)
+	t.Cleanup(func() {
+		if t.Failed() {
+			logDeployment(t, c, deploy)
+		}
+	})
 
 	require.Eventually(t, func() bool {
 		podList := &corev1.PodList{}
