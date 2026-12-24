@@ -28,7 +28,7 @@ func TestResize(t *testing.T) {
 				annotations(map[string]string{"zeropod.ctrox.dev/restore-cpu-boost": boost}),
 				scaleDownAfter(5*time.Second),
 			)
-			pod.Spec.Containers[0].Resources = resources("500m", "128Mi")
+			pod.Spec.Containers[0].Resources = limitResources("500m", "128Mi")
 			cleanup := createPodAndWait(t, ctx, e2e.client, pod)
 			defer cleanup()
 
@@ -50,7 +50,7 @@ func TestResize(t *testing.T) {
 			resize := func(cpu, memory string) {
 				t.Helper()
 				require.NoError(t, e2e.client.Get(ctx, objectName(pod), pod))
-				pod.Spec.Containers[0].Resources = resources(cpu, memory)
+				pod.Spec.Containers[0].Resources = limitResources(cpu, memory)
 				require.NoError(t, e2e.client.SubResource("resize").Update(ctx, pod))
 				require.Eventually(t, func() bool {
 					if err := e2e.client.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
@@ -76,7 +76,7 @@ func TestResize(t *testing.T) {
 	}
 }
 
-func resources(cpu, memory string) corev1.ResourceRequirements {
+func limitResources(cpu, memory string) corev1.ResourceRequirements {
 	return corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{
 			corev1.ResourceCPU:    resource.MustParse("50m"),
