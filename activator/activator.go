@@ -397,7 +397,7 @@ func proxyContext(ctx context.Context, timeout time.Duration) (context.Context, 
 
 func (s *Server) connect(ctx context.Context, port uint16, remoteAddr *net.TCPAddr) (net.Conn, error) {
 	var backendConn net.Conn
-	backendAddr := loopbackV4(port)
+	var backendAddr *net.TCPAddr // both branches below set it
 	var loopback *net.TCPAddr
 	usePodIP := false
 	dialer := net.Dialer{

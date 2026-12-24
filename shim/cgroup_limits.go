@@ -73,7 +73,7 @@ func (l cgroupLimiter) cpuUsageUsec(pid int) (uint64, error) {
 	if err != nil {
 		return 0, err
 	}
-	for _, line := range strings.Split(stat, "\n") {
+	for line := range strings.SplitSeq(stat, "\n") {
 		if v, ok := strings.CutPrefix(line, "usage_usec "); ok {
 			return strconv.ParseUint(strings.TrimSpace(v), 10, 64)
 		}
@@ -97,7 +97,7 @@ func (l cgroupLimiter) cpuUsageUsecV1(pid int) (uint64, error) {
 		if len(parts) != 3 {
 			continue
 		}
-		for _, ctrl := range strings.Split(parts[1], ",") {
+		for ctrl := range strings.SplitSeq(parts[1], ",") {
 			if ctrl != "cpuacct" {
 				continue
 			}

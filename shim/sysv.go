@@ -81,7 +81,7 @@ func removeStaleSysVShm(ctx context.Context, nsPath string) (int, error) {
 			ch <- result{err: fmt.Errorf("opening ipc namespace: %w", err)}
 			return
 		}
-		defer unix.Close(fd)
+		defer func() { _ = unix.Close(fd) }()
 		if err := unix.Setns(fd, unix.CLONE_NEWIPC); err != nil {
 			ch <- result{err: fmt.Errorf("entering ipc namespace: %w", err)}
 			return
@@ -91,7 +91,7 @@ func removeStaleSysVShm(ctx context.Context, nsPath string) (int, error) {
 			ch <- result{err: err}
 			return
 		}
-		defer f.Close()
+		defer func() { _ = f.Close() }()
 		removed := 0
 		for _, id := range orphanedShmIDs(f) {
 			if _, _, errno := unix.Syscall(unix.SYS_SHMCTL, uintptr(id), ipcRmid, 0); errno != 0 {

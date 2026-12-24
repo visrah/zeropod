@@ -45,7 +45,7 @@ func (l cgroupLimiter) cpuLimitOf(pid int) (cpuLimit, error) {
 		if len(parts) != 3 {
 			continue
 		}
-		for _, ctrl := range strings.Split(parts[1], ",") {
+		for ctrl := range strings.SplitSeq(parts[1], ",") {
 			if ctrl != "cpu" {
 				continue
 			}

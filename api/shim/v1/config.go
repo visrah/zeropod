@@ -525,7 +525,7 @@ func parsePortList(v string) ([]uint16, error) {
 		return nil, nil
 	}
 	var ports []uint16
-	for _, part := range strings.Split(v, ",") {
+	for part := range strings.SplitSeq(v, ",") {
 		port, err := strconv.ParseUint(strings.TrimSpace(part), 10, 16)
 		if err != nil {
 			return nil, fmt.Errorf("invalid port %q: %w", part, err)

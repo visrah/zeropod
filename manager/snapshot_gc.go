@@ -220,7 +220,7 @@ func (l ContainerdLister) ContainerIDs(ctx context.Context) (map[string]struct{}
 	if err != nil {
 		return nil, fmt.Errorf("connecting to containerd at %s: %w", l.Address, err)
 	}
-	defer client.Close()
+	defer func() { _ = client.Close() }()
 
 	nss, err := client.NamespaceService().List(ctx)
 	if err != nil {

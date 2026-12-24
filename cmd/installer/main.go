@@ -484,8 +484,8 @@ func configureContainerdv1(ctx context.Context, runtime containerRuntime, contai
 func addZeropodConfigImport(containerdConfigPath string, conf *config.Config) error {
 	importsConf := struct {
 		Imports []string `toml:"imports"`
-	}{}
-	importsConf.Imports = conf.Imports
+	}{
+		Imports: conf.Imports}
 	importsConf.Imports = append(importsConf.Imports, zeropodTomlName)
 	imports, err := toml.Marshal(importsConf)
 	if err != nil {

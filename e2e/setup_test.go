@@ -402,7 +402,7 @@ func createRegistrySecret(ctx context.Context, c client.Client, namespace string
 	}
 	auth := base64.StdEncoding.EncodeToString([]byte(user + ":" + token))
 	return c.Create(ctx, &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{Name: "zeropod-registry-auth", Namespace: namespace},
+		Name: "zeropod-registry-auth", Namespace: namespace,
 		Type:       corev1.SecretTypeDockerConfigJson,
 		StringData: map[string]string{corev1.DockerConfigJsonKey: fmt.Sprintf(`{"auths":{"ghcr.io":{"auth":%q}}}`, auth)},
 	})
@@ -856,6 +856,11 @@ func cordonOtherNodes(t testing.TB, ctx context.Context, client client.Client, n
 }
 
 func podExec(cfg *rest.Config, pod *corev1.Pod, command string) (string, string, error) {
+	return containerExec(cfg, pod, "", command)
+}
+
+// containerExec runs command in the named container, or the only one if empty.
+func containerExec(cfg *rest.Config, pod *corev1.Pod, container, command string) (string, string, error) {
 	client, err := kubernetes.NewForConfig(cfg)
 	if err != nil {
 		return "", "", err
@@ -870,11 +875,12 @@ func podExec(cfg *rest.Config, pod *corev1.Pod, command string) (string, string,
 		Name(pod.Name).
 		SubResource("exec").
 		VersionedParams(&corev1.PodExecOptions{
-			Command: []string{"sh", "-c", command},
-			Stdin:   false,
-			Stdout:  true,
-			Stderr:  true,
-			TTY:     true,
+			Container: container,
+			Command:   []string{"sh", "-c", command},
+			Stdin:     false,
+			Stdout:    true,
+			Stderr:    true,
+			TTY:       true,
 		}, scheme.ParameterCodec)
 
 	exec, err := remotecommand.NewSPDYExecutor(cfg, "POST", request.URL())

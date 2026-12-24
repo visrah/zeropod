@@ -10,7 +10,6 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
 func TestPodScalerDisabledByAnnotation(t *testing.T) {
@@ -20,7 +19,7 @@ func TestPodScalerDisabledByAnnotation(t *testing.T) {
 	}
 	newPod := func(annotations map[string]string) *corev1.Pod {
 		return &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "pod", Namespace: "ns", Annotations: annotations},
+			Name: "pod", Namespace: "ns", Annotations: annotations,
 			Spec: corev1.PodSpec{Containers: []corev1.Container{{
 				Name:      "app",
 				Resources: corev1.ResourceRequirements{Requests: requests.DeepCopy()},

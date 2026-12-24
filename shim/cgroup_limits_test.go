@@ -24,13 +24,6 @@ func fakeCgroup(t *testing.T, procCgroup string) (cgroupLimiter, string) {
 	return l, dir
 }
 
-func read(t *testing.T, dir, name string) string {
-	t.Helper()
-	b, err := os.ReadFile(filepath.Join(dir, name))
-	require.NoError(t, err)
-	return string(b)
-}
-
 const v2Line = "0::/kubepods.slice/cri-containerd-abc.scope\n"
 
 func TestCPUUsageUsec(t *testing.T) {

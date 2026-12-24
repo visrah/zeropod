@@ -234,7 +234,7 @@ func waitForServerBytes(t *testing.T, addr string) {
 	if !assert.NoError(t, err) {
 		return
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
 	b := make([]byte, 1)
 	_, err = conn.Read(b)

@@ -1,6 +1,7 @@
 package activator
 
 import (
+	"context"
 	"crypto/tls"
 	"io"
 	"net"
@@ -28,7 +29,7 @@ func TestServeTLSProbe(t *testing.T) {
 
 			c := &http.Client{Transport: &http.Transport{
 				TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec
-				DialTLS: func(_, _ string) (net.Conn, error) {
+				DialTLSContext: func(context.Context, string, string) (net.Conn, error) {
 					tc := tls.Client(cli, &tls.Config{InsecureSkipVerify: true}) //nolint:gosec
 					return tc, tc.Handshake()
 				},
@@ -39,14 +40,14 @@ func TestServeTLSProbe(t *testing.T) {
 			resp, err := c.Do(req)
 			if tc.noResp {
 				require.Error(t, err)
-				cli.Close()
+				_ = cli.Close()
 				assert.ErrorIs(t, <-errCh, ErrNotProbe)
 				return
 			}
 			require.NoError(t, err)
 			_, _ = io.Copy(io.Discard, resp.Body)
-			resp.Body.Close()
-			cli.Close()
+			_ = resp.Body.Close()
+			_ = cli.Close()
 			assert.Equal(t, tc.status, resp.StatusCode)
 			if tc.wantErr {
 				assert.Error(t, <-errCh)

@@ -446,7 +446,7 @@ func killCgroupProcesses(cg any) error {
 // disableRedirectsWithRetry calls disable up to three times.
 func disableRedirectsWithRetry(ctx context.Context, disable func() error) error {
 	var err error
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		if err = disable(); err == nil {
 			return nil
 		}
