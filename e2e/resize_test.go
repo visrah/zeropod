@@ -10,6 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
+	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
@@ -49,9 +50,7 @@ func TestResize(t *testing.T) {
 			}
 			resize := func(cpu, memory string) {
 				t.Helper()
-				require.NoError(t, e2e.client.Get(ctx, objectName(pod), pod))
-				pod.Spec.Containers[0].Resources = limitResources(cpu, memory)
-				require.NoError(t, e2e.client.SubResource("resize").Update(ctx, pod))
+				requestResize(t, ctx, e2e.client, pod, limitResources(cpu, memory))
 				require.Eventually(t, func() bool {
 					if err := e2e.client.Get(ctx, client.ObjectKeyFromObject(pod), pod); err != nil {
 						return false
@@ -112,15 +111,26 @@ func TestResizeMultipleContainers(t *testing.T) {
 	}
 
 	waitUntilScaledDown(t, ctx, e2e.client, pod)
-	require.NoError(t, e2e.client.Get(ctx, objectName(pod), pod))
-	pod.Spec.Containers[0].Resources = limitResources("200m", "192Mi")
-	require.NoError(t, e2e.client.SubResource("resize").Update(ctx, pod))
+	requestResize(t, ctx, e2e.client, pod, limitResources("200m", "192Mi"))
 
 	check("one", "20000", "201326592")
 	check("two", "50000", "134217728")
 	waitUntilScaledDown(t, ctx, e2e.client, pod)
 	check("two", "50000", "134217728")
 	check("one", "20000", "201326592")
+}
+
+// requestResize resizes the first container. The pod's status labels change
+// all the time, so a conflict is retried.
+func requestResize(t *testing.T, ctx context.Context, c client.Client, pod *corev1.Pod, r corev1.ResourceRequirements) {
+	t.Helper()
+	require.NoError(t, retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := c.Get(ctx, objectName(pod), pod); err != nil {
+			return err
+		}
+		pod.Spec.Containers[0].Resources = r
+		return c.SubResource("resize").Update(ctx, pod)
+	}))
 }
 
 func limitResources(cpu, memory string) corev1.ResourceRequirements {
