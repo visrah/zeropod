@@ -359,11 +359,29 @@ func (w *wrapper) moveShimLog(ctx context.Context, id string) {
 // Update a running container
 func (w *wrapper) Update(ctx context.Context, r *taskAPI.UpdateTaskRequest) (*emptypb.Empty, error) {
 	zeropodContainer, ok := w.getZeropodContainer(r.ID)
-	if !ok || !zeropodContainer.ScaledDown() {
+	if !ok {
 		return w.service.Update(ctx, r)
 	}
+	zeropodContainer.CheckpointRestore.Lock()
+	defer zeropodContainer.CheckpointRestore.Unlock()
+	zeropodContainer.EndCPUBoost()
 
-	log.G(ctx).Infof("ignoring update for scaled down zeropod: %s", zeropodContainer.ID())
+	// a scaled down container has nothing to update yet, the next restore
+	// uses what is recorded here
+	scaledDown := zeropodContainer.ScaledDown()
+	if !scaledDown {
+		if resp, err := w.service.Update(ctx, r); err != nil {
+			return resp, err
+		}
+	}
+	if resources := r.GetResources().GetValue(); len(resources) > 0 {
+		if err := zeropodContainer.SetResources(resources); err != nil {
+			if scaledDown {
+				return nil, fmt.Errorf("recording resources of scaled down container: %w", err)
+			}
+			log.G(ctx).WithError(err).Error("recording resources, a restore will use the previous ones")
+		}
+	}
 	return &emptypb.Empty{}, nil
 }
 

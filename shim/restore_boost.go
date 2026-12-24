@@ -257,7 +257,9 @@ func (b *cpuBoost) finish() {
 	if b.timer != nil {
 		b.timer.Stop()
 	}
-	if b.podSet {
+	// a limit which is back already was set by someone else, such as the
+	// kubelet resizing the pod, and is newer than the one from before
+	if current, err := b.pod.read(); b.podSet && (err != nil || !b.pod.limited(current)) {
 		if err := b.pod.write(b.podRaw); err != nil {
 			b.log.WithError(err).Error("unable to put the pod CPU limit back")
 		}
