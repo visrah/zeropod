@@ -44,7 +44,7 @@ var (
 	installTimeout         = flag.Duration("timeout", time.Minute, "duration the installer waits for the installation to complete")
 	versionFlag            = flag.Bool("version", false, "output version and exit")
 	trackerIgnoreLocalhost = flag.Bool("tracker-ignore-localhost", v1.DefaultTrackerIgnoreLocalhost, "set to ignore traffic from localhost in socket tracker")
-	criuCompress           = flag.Bool("criu-compress", false, "compress the memory of checkpointed containers with LZ4 and restore it with several threads. Smaller snapshots and faster restores, needs a CRIU build with LZ4 (the default zeropod CRIU image has it).")
+	criuCompress           = flag.Bool("criu-compress", false, "compress the memory of checkpointed containers with LZ4 and restore it with several threads. Snapshots get smaller, restores are only faster for very repetitive data and checkpoints can take much longer, so measure your workload first. Needs a CRIU build with LZ4 (the default zeropod CRIU image has it).")
 	criuCompressAccel      = flag.Int("criu-compress-acceleration", defaultCompressAcceleration, "LZ4 acceleration used with -criu-compress. Higher is faster to dump and compresses less. 1 is slowest, 16 is as fast to dump as no compression.")
 	capacityRequest        = flag.Bool("capacity-request", v1.DefaultCapacityRequest, "enable shim to make a capacity request before restoring")
 	forwardConnectTimeout  = flag.Duration("forward-connect-timeout", time.Duration(v1.DefaultForwardConnectTimeout), "configures the connect timeout used for forwarding")
