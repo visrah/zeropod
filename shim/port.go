@@ -49,6 +49,26 @@ func listeningPortsDeep(pid int) ([]uint16, error) {
 	return slices.Collect(maps.Keys(portMap)), nil
 }
 
+// appListening reports whether anything in the pid's network namespace listens
+// on one of ports. It does not walk the process tree, as a server started
+// through a shell or process manager can sit several children deep. It reports
+// true when it cannot tell, so a lookup failure never keeps a container awake.
+func appListening(pid int, ports []uint16) bool {
+	if len(ports) == 0 {
+		return true
+	}
+	socks, err := activator.ListeningSockets(pid)
+	if err != nil {
+		return true
+	}
+	for _, sock := range socks {
+		if slices.Contains(ports, sock.ID.SourcePort) {
+			return true
+		}
+	}
+	return false
+}
+
 // listeningPortReady looks for listening ports of the pid process tree matching
 // the supplied port. It retries with a backoff returning after roughly 5s.
 func listeningPortReady(pid int, port uint16) {

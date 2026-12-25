@@ -74,10 +74,12 @@ type Container struct {
 	// pod cgroup for restore-cpu-boost.
 	cpuCgroup cpuLimit
 	// cpuBoost is the boost of the last restore, nil if there was none.
-	cpuBoost         *cpuBoost
-	skipStart        bool
-	netNS            ns.NetNS
-	scaleDownTimer   *time.Timer
+	cpuBoost       *cpuBoost
+	skipStart      bool
+	netNS          ns.NetNS
+	scaleDownTimer *time.Timer
+	// listened is set once the app has been seen listening on its port.
+	listened         atomic.Bool
 	initTimer        *time.Timer
 	initBackoff      time.Duration
 	evacDrainStarted atomic.Bool
@@ -267,6 +269,17 @@ func (c *Container) scaleDownCheck() {
 		log.G(c.context).Infof("activator not ready, delaying scale down by %s", c.initBackoff)
 		return
 	}
+	// An app which has not listened yet is still starting, for example running
+	// its installer. Freezing it there drops its connections half way through.
+	if !c.listened.Load() {
+		if !appListening(c.process.Pid(), c.cfg.Ports) {
+			log.G(c.context).Infof("delaying scale down by %s, nothing listens on %v yet", c.cfg.ScaleDownDuration, c.cfg.Ports)
+			c.scaleDownTimer.Reset(c.cfg.ScaleDownDuration)
+			return
+		}
+		c.listened.Store(true)
+	}
+
 	last, err := c.lastActivity()
 	if errors.Is(err, activator.NoActivityRecordedErr{}) {
 		log.G(c.context).Info(err)

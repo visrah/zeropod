@@ -1,6 +1,7 @@
 package shim
 
 import (
+	"net"
 	"net/http/httptest"
 	"net/url"
 	"os"
@@ -28,4 +29,15 @@ func TestListeningPorts(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, ports, uint16(port))
 	assert.Contains(t, ports, uint16(port2))
+}
+
+func TestAppListening(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	port := uint16(l.Addr().(*net.TCPAddr).Port)
+
+	assert.True(t, appListening(os.Getpid(), []uint16{port}))
+	require.NoError(t, l.Close())
+	assert.False(t, appListening(os.Getpid(), []uint16{port}), "not listening yet")
+	assert.True(t, appListening(os.Getpid(), nil), "no ports to judge by")
 }
