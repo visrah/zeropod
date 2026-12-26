@@ -259,6 +259,21 @@ func (c *Container) quietCheck() {
 	}
 }
 
+// stillStarting reports whether the app has yet to listen on its port, for
+// example while it runs its installer: freezing it there drops its connections
+// half way through. A container with a CPU activity threshold is a worker whose
+// port exists only to wake it, so nothing will ever listen there.
+func (c *Container) stillStarting() bool {
+	if c.cfg.CPUActivityThreshold > 0 || c.listened.Load() {
+		return false
+	}
+	if !appListening(c.process.Pid(), c.cfg.Ports) {
+		return true
+	}
+	c.listened.Store(true)
+	return false
+}
+
 func (c *Container) scaleDownCheck() {
 	if c.quiet.Load() {
 		c.quietCheck()
@@ -269,15 +284,10 @@ func (c *Container) scaleDownCheck() {
 		log.G(c.context).Infof("activator not ready, delaying scale down by %s", c.initBackoff)
 		return
 	}
-	// An app which has not listened yet is still starting, for example running
-	// its installer. Freezing it there drops its connections half way through.
-	if !c.listened.Load() {
-		if !appListening(c.process.Pid(), c.cfg.Ports) {
-			log.G(c.context).Infof("delaying scale down by %s, nothing listens on %v yet", c.cfg.ScaleDownDuration, c.cfg.Ports)
-			c.scaleDownTimer.Reset(c.cfg.ScaleDownDuration)
-			return
-		}
-		c.listened.Store(true)
+	if c.stillStarting() {
+		log.G(c.context).Infof("delaying scale down by %s, nothing listens on %v yet", c.cfg.ScaleDownDuration, c.cfg.Ports)
+		c.scaleDownTimer.Reset(c.cfg.ScaleDownDuration)
+		return
 	}
 
 	last, err := c.lastActivity()
