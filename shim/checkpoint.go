@@ -3,6 +3,7 @@ package shim
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -22,7 +23,17 @@ import (
 	v1 "github.com/laravel/zeropod/api/shim/v1"
 )
 
+// errActiveDuringScaleDown is returned when a connection reached the app after
+// it was found to be idle.
+var errActiveDuringScaleDown = errors.New("activity while scaling down")
+
 func (c *Container) scaleDown(ctx context.Context) error {
+	return c.scaleDownIfIdle(ctx, nil)
+}
+
+// scaleDownIfIdle scales down, unless there was activity after *seen. A nil
+// seen skips the check.
+func (c *Container) scaleDownIfIdle(ctx context.Context, seen *time.Time) error {
 	if c.cfg.DryRun {
 		return c.dryRunScaleDown(ctx)
 	}
@@ -41,6 +52,16 @@ func (c *Container) scaleDown(ctx context.Context) error {
 
 	if err := c.activator.Reset(); err != nil {
 		return err
+	}
+	// New connections go to the activator from here on. One which the app
+	// accepted just before would be closed by the restore, so look again.
+	if seen != nil {
+		if last, err := c.lastActivity(); err == nil && last.After(*seen) {
+			if err := c.activator.DisableRedirects(); err != nil {
+				return err
+			}
+			return errActiveDuringScaleDown
+		}
 	}
 
 	c.holdLogFIFOs(ctx)

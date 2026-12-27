@@ -102,11 +102,17 @@ func NewZeropodService(ctx context.Context, publisher shim.Publisher, sd shutdow
 		})
 	}
 
-	if id, err := shimID(); err == nil {
-		go startShimServer(ctx, id, w)
-	} else {
-		log.G(ctx).Errorf("unable to get shim ID: %s", err)
-	}
+	// containerd writes the file the ID is in once the shim has started, which
+	// can be after this. Without the server the manager never hears about the
+	// container, so wait for it.
+	go func() {
+		id, err := waitForShimID(ctx, shimID, shimIDTimeout)
+		if err != nil {
+			log.G(ctx).Errorf("unable to get shim ID: %s", err)
+			return
+		}
+		startShimServer(ctx, id, w)
+	}()
 
 	return w, nil
 }
@@ -144,6 +150,12 @@ func (w *wrapper) Create(ctx context.Context, r *taskAPI.CreateTaskRequest) (_ *
 		!cfg.IsZeropodContainer() {
 		log.G(ctx).Debugf("ignoring container: %q of type %q", cfg.ContainerName, cfg.ContainerType)
 		return w.service.Create(ctx, r)
+	}
+
+	if !cfg.DisableCheckpointing && !cfg.AllowIOUring {
+		if err := zshim.DenyIOUring(r.Bundle); err != nil {
+			log.G(ctx).WithError(err).Warn("unable to deny io_uring, a container which uses it can't be checkpointed")
+		}
 	}
 
 	zeropodContainer, err := zshim.New(w.context, cfg, r, w.platform, w.zeropodEvents)

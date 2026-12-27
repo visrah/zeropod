@@ -7,6 +7,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"time"
 
 	bootapi "github.com/containerd/containerd/api/runtime/bootstrap/v1"
 	"github.com/containerd/containerd/v2/pkg/shim"
@@ -18,6 +19,24 @@ import (
 
 func shimSocketAddress(containerdSocket string) string {
 	return fmt.Sprintf("unix://%s.sock", filepath.Join(v1.ShimSocketPath, path.Base(containerdSocket)))
+}
+
+const shimIDTimeout = 30 * time.Second
+
+// waitForShimID calls read until it succeeds.
+func waitForShimID(ctx context.Context, read func() (string, error), timeout time.Duration) (string, error) {
+	deadline := time.Now().Add(timeout)
+	for wait := time.Millisecond; ; wait = min(2*wait, 100*time.Millisecond) {
+		id, err := read()
+		if err == nil || time.Now().After(deadline) {
+			return id, err
+		}
+		select {
+		case <-ctx.Done():
+			return "", ctx.Err()
+		case <-time.After(wait):
+		}
+	}
 }
 
 func shimID() (string, error) {

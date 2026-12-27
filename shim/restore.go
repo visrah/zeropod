@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/containerd/cgroups/v3"
 	"github.com/containerd/cgroups/v3/cgroup1"
 	cgroupsv2 "github.com/containerd/cgroups/v3/cgroup2"
 	"github.com/containerd/containerd/api/runtime/task/v3"
@@ -176,6 +177,15 @@ func (c *Container) restore(ctx context.Context) (*runc.Container, process.Proce
 		lines := printCriuLogs(ctx, filepath.Join(container.Bundle, "work", "restore.log"))
 		c.sendFailEvent(v1.ContainerPhase_RESTORE_FAILED, lines)
 		return nil, nil, fmt.Errorf("start failed during restore: %w", err)
+	}
+	// The cgroup from before the checkpoint can't be used on cgroup v1: the
+	// library remembers that it was deleted, so stats, the OOM watcher and
+	// cleanup would fail on it for the rest of the container's life.
+	if cg, err := loadCgroupV1(p.Pid()); err != nil {
+		log.G(ctx).WithError(err).Warn("loading cgroup of restored process")
+	} else if cg != nil {
+		c.cgroup = cg
+		container.CgroupSet(cg)
 	}
 	c.Container = container
 	c.process = p
@@ -412,6 +422,15 @@ func (c *Container) removeStaleSysV(ctx context.Context) {
 	if n > 0 {
 		log.G(ctx).Infof("removed %d stale sysv shm segments from %s", n, path)
 	}
+}
+
+// loadCgroupV1 returns the cgroup of pid on a cgroup v1 or hybrid node, and
+// nil on cgroup v2.
+func loadCgroupV1(pid int) (cgroup1.Cgroup, error) {
+	if cgroups.Mode() == cgroups.Unified {
+		return nil, nil
+	}
+	return cgroup1.Load(cgroup1.PidPath(pid))
 }
 
 // killCgroupProcesses sends SIGKILL to all processes in the cgroup.

@@ -272,10 +272,10 @@ func (bpf *BPF) AttachRedirector(ifaces ...string) error {
 			bpf.log.Info("attached redirector using TCX", "iface", ifaceName)
 			continue
 		}
-		if err := bpf.attachQdisc(iface); err == nil {
-			bpf.log.Warn("attached redirector using Qdisc as TCX failed", "iface", ifaceName, "error", tcxErr)
-			return err
+		if err := bpf.attachQdisc(iface); err != nil {
+			return fmt.Errorf("attaching redirector to %s: tcx: %w, qdisc: %w", ifaceName, tcxErr, err)
 		}
+		bpf.log.Warn("attached redirector using Qdisc as TCX failed", "iface", ifaceName, "error", tcxErr)
 	}
 	return nil
 }

@@ -88,8 +88,11 @@ func isKubeletAddr(ctx context.Context, remoteAddr net.Addr, act activator.Activ
 
 // firstByteTimeout is how long a connection from the kubelet address may stay
 // silent before it is treated as a client. Probes either send their request or
-// close the connection right after connecting.
-const firstByteTimeout = 100 * time.Millisecond
+// close the connection right after connecting. Every MySQL or MariaDB wake from
+// the node address (which includes masqueraded NodePort clients) waits this
+// long before the restore starts, so it is kept short. A probe which is slower
+// than this only costs one needless wake.
+const firstByteTimeout = 20 * time.Millisecond
 
 // silentClient reports whether conn stayed silent (no data, no close) for
 // firstByteTimeout. Without this bound a server-speaks-first client connecting

@@ -134,10 +134,11 @@ func TestNewConfig(t *testing.T) {
 				assert.Equal(t, time.Duration(0), cfg.ProxyTimeout)
 			},
 		},
-		"restore cpu boost off by default": {
+		"restore cpu boost on by default": {
 			annotations: map[string]string{},
 			assertCfg: func(t *testing.T, cfg *Config) {
-				assert.Equal(t, time.Duration(0), cfg.RestoreCPUBoost)
+				assert.Equal(t, defaultRestoreCPUBoost, cfg.RestoreCPUBoost)
+				assert.False(t, cfg.AllowIOUring)
 			},
 		},
 		"restore cpu boost true uses the default window": {

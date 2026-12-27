@@ -143,7 +143,7 @@ func setBundleCPUQuota(bundle string, quota int64) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := os.WriteFile(path, out, 0o644); err != nil {
+	if err := writeFileAtomic(path, out); err != nil {
 		return nil, err
 	}
 	return orig, nil
@@ -208,7 +208,7 @@ func (b *cpuBoost) restoreConfig() {
 		return
 	}
 	b.confDone = true
-	if err := os.WriteFile(filepath.Join(b.bundle, "config.json"), b.origConf, 0o644); err != nil {
+	if err := writeFileAtomic(filepath.Join(b.bundle, "config.json"), b.origConf); err != nil {
 		b.log.WithError(err).Error("unable to put config.json back after the CPU boost")
 	}
 }

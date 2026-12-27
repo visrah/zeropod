@@ -329,7 +329,12 @@ func (c *Container) scaleDownCheck() {
 
 	log.G(c.context).Info("scaling down after scale down duration is up")
 
-	if err := c.scaleDown(c.context); err != nil {
+	if err := c.scaleDownIfIdle(c.context, &last); err != nil {
+		if errors.Is(err, errActiveDuringScaleDown) {
+			log.G(c.context).Info(err)
+			c.scaleDownTimer.Reset(c.cfg.ScaleDownDuration)
+			return
+		}
 		// A failed dump leaves the process running, so it is safe to try
 		// again later. Only give up on checkpointing when it keeps failing.
 		if n := c.checkpointFailures.Add(1); n >= maxCheckpointFailures {

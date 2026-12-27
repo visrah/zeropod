@@ -116,7 +116,7 @@ func (r *Redirector) reconcile() error {
 			continue
 		}
 
-		if activator.TCXPinned(pid) {
+		if activator.TCXPinned(pid, activator.DefaultIfaces...) {
 			r.log.Debug("skipping already pinned attach", "pid", pid)
 			continue
 		}

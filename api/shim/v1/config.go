@@ -42,6 +42,7 @@ const (
 	CPUActivityAnnotationKey         = "zeropod.ctrox.dev/cpu-activity-threshold"
 	RestoreCPUBoostAnnotationKey     = "zeropod.ctrox.dev/restore-cpu-boost"
 	QuietPortsAnnotationKey          = "zeropod.ctrox.dev/quiet-ports"
+	AllowIOUringAnnotationKey        = "zeropod.ctrox.dev/allow-io-uring"
 	CRIContainerNameAnnotation       = "io.kubernetes.cri.container-name"
 	CRIContainerTypeAnnotation       = "io.kubernetes.cri.container-type"
 	CRIPodNameAnnotation             = "io.kubernetes.cri.sandbox-name"
@@ -89,6 +90,7 @@ var ContainerdAnnotations = []string{
 	CPUActivityAnnotationKey,
 	RestoreCPUBoostAnnotationKey,
 	QuietPortsAnnotationKey,
+	AllowIOUringAnnotationKey,
 	"io.containerd.runc.v2.group",
 }
 
@@ -102,8 +104,12 @@ type AnnotationConfig struct {
 	ScaleDownDuration    time.Duration
 	DisableCheckpointing bool
 	// RestoreCPUBoost lifts the CPU limit of the container while it is
-	// restored and for this long after. Zero keeps the limit in place.
-	RestoreCPUBoost       time.Duration
+	// restored and for this long after. Zero keeps the limit in place. It is on
+	// unless the annotation turns it off.
+	RestoreCPUBoost time.Duration
+	// AllowIOUring leaves io_uring available to the container. It is denied by
+	// default, as CRIU can not checkpoint a process which uses it.
+	AllowIOUring          bool
 	DryRun                bool
 	PreDump               bool
 	Migrate               []string
@@ -222,17 +228,27 @@ func NewConfig(ctx context.Context, spec *specs.Spec) (*Config, error) {
 		}
 	}
 
-	var restoreCPUBoost time.Duration
+	// on by default: a restore throttled by a small CPU limit takes several
+	// times as long. "false" keeps the limit in place.
+	restoreCPUBoost := defaultRestoreCPUBoost
 	if v := spec.Annotations[RestoreCPUBoostAnnotationKey]; v != "" {
 		// "true" uses the default window, a duration sets it
 		if on, berr := strconv.ParseBool(v); berr == nil {
-			if on {
-				restoreCPUBoost = defaultRestoreCPUBoost
+			if !on {
+				restoreCPUBoost = 0
 			}
 		} else if restoreCPUBoost, err = time.ParseDuration(v); err != nil {
 			return nil, fmt.Errorf("%s must be true, false or a duration: %w", RestoreCPUBoostAnnotationKey, err)
 		} else if restoreCPUBoost < 0 {
 			return nil, fmt.Errorf("%s must not be negative", RestoreCPUBoostAnnotationKey)
+		}
+	}
+
+	allowIOUring := false
+	if v := spec.Annotations[AllowIOUringAnnotationKey]; v != "" {
+		allowIOUring, err = strconv.ParseBool(v)
+		if err != nil {
+			return nil, fmt.Errorf("%s must be true or false: %w", AllowIOUringAnnotationKey, err)
 		}
 	}
 
@@ -387,6 +403,7 @@ func NewConfig(ctx context.Context, spec *specs.Spec) (*Config, error) {
 		QuietPorts:            quietPorts,
 		ScaleDownDuration:     dur,
 		DisableCheckpointing:  disableCheckpointing,
+		AllowIOUring:          allowIOUring,
 		RestoreCPUBoost:       restoreCPUBoost,
 		DryRun:                dryRun,
 		PreDump:               preDump,

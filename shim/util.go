@@ -77,12 +77,17 @@ func setBundleResources(bundle string, resources []byte) (*specs.Spec, error) {
 	if err := json.Unmarshal(out, spec); err != nil {
 		return nil, err
 	}
-	// a partly written config.json would break every following restore
+	return spec, writeFileAtomic(path, out)
+}
+
+// writeFileAtomic replaces the file at path. A partly written config.json
+// would break every following restore.
+func writeFileAtomic(path string, data []byte) error {
 	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, out, 0o644); err != nil {
-		return nil, err
+	if err := os.WriteFile(tmp, data, 0o644); err != nil {
+		return err
 	}
-	return spec, os.Rename(tmp, path)
+	return os.Rename(tmp, path)
 }
 
 func decodeObject(data []byte) (map[string]any, error) {

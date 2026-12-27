@@ -296,15 +296,16 @@ failure event and the shim log name the cause.
 ### Restore CPU Boost
 
 ```yaml
-zeropod.ctrox.dev/restore-cpu-boost: "true"   # or a duration, for example "1500ms"
+zeropod.ctrox.dev/restore-cpu-boost: "false"   # or a duration, for example "1500ms"
 ```
 
 A restore reads the snapshot and rebuilds the process, and the application
 then handles the request that woke it. With a small CPU limit the kernel
 throttles that work. With this annotation zeropod lifts the CPU limit of the
 container (and of its pod cgroup) for the restore and for a short window after
-it (`true` means 1s), then writes the original limits back. Off by default,
-because the container can use more CPU than its limit during that window.
+it (1s), then writes the original limits back. It is on by default. Turn it off
+with `false` if a container must never use more CPU than its limit, not even
+for that window.
 
 Measured with Postgres and a limit of 250m:
 
@@ -315,6 +316,18 @@ Measured with Postgres and a limit of 250m:
   this one ourselves.
 
 Storage speed and snapshot size are not helped by this.
+
+### io_uring
+
+CRIU can't checkpoint a process which uses io_uring. MariaDB uses it by default,
+so it would never scale down. Zeropod therefore makes `io_uring_setup` fail with
+`ENOSYS` in its containers, and applications fall back to other interfaces. It
+applies to containers created after the upgrade. To keep io_uring, for a
+container which never needs to scale down:
+
+```yaml
+zeropod.ctrox.dev/allow-io-uring: "true"
+```
 
 ### Stop Signal and Stop Timeout
 
