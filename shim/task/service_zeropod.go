@@ -1,8 +1,6 @@
 package task
 
 import (
-	"github.com/containerd/errdefs/pkg/errgrpc"
-	"github.com/containerd/containerd/v2/pkg/protobuf"
 	"context"
 	"errors"
 	"fmt"
@@ -21,9 +19,11 @@ import (
 	"github.com/containerd/containerd/v2/core/events"
 	"github.com/containerd/containerd/v2/pkg/oom"
 	oomv1 "github.com/containerd/containerd/v2/pkg/oom/v1"
+	"github.com/containerd/containerd/v2/pkg/protobuf"
 	"github.com/containerd/containerd/v2/pkg/shim"
 	"github.com/containerd/containerd/v2/pkg/shutdown"
 	"github.com/containerd/containerd/v2/pkg/sys/reaper"
+	"github.com/containerd/errdefs/pkg/errgrpc"
 	runcC "github.com/containerd/go-runc"
 	"github.com/containerd/log"
 	"github.com/containerd/ttrpc"
@@ -309,6 +309,13 @@ func (w *wrapper) Exec(ctx context.Context, r *taskAPI.ExecProcessRequest) (*emp
 		}
 	}
 
+	// nobody is left to start or delete the exec, which would stay in flight
+	// and block scale down for good
+	if err := ctx.Err(); err != nil {
+		w.execDone(zeropodContainer, r.ExecID)
+		return &emptypb.Empty{}, errgrpc.ToGRPC(err)
+	}
+
 	// no-op unless dry-run is active and currently simulating scaled down
 	zeropodContainer.DryRunExec(ctx)
 
@@ -356,6 +363,9 @@ func (w *wrapper) Delete(ctx context.Context, r *taskAPI.DeleteRequest) (*taskAP
 
 	if r.ExecID == "" {
 		zeropodContainer.Stop(ctx)
+		// the exit reaches the initial process when its event is published,
+		// which can be after this. Waiters must not be left behind.
+		exitInitial(zeropodContainer.InitialProcess(), zeropodContainer.Process())
 		w.deleteZeropodContainer(r.ID)
 	} else {
 		w.execDone(zeropodContainer, r.ExecID)
@@ -596,6 +606,14 @@ func propagateExit(initial, current process.Process, exit *eventstypes.TaskExit)
 		return
 	}
 	initial.SetExited(int(exit.ExitStatus))
+}
+
+// exitInitial completes the initial process with the exit of the restored one.
+func exitInitial(initial, current process.Process) {
+	if initial == nil || current == nil || current == initial || current.ExitedAt().IsZero() {
+		return
+	}
+	initial.SetExited(current.ExitStatus())
 }
 
 // cleanSandboxPin cleanes the eBPF pin path of the sandbox container.

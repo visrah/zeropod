@@ -83,3 +83,19 @@ type earlyExitProcess struct {
 
 func (p *earlyExitProcess) ID() string { return p.id }
 func (p *earlyExitProcess) Pid() int   { return p.pid }
+
+func TestExitInitial(t *testing.T) {
+	initial := &exitTrackingProcess{pid: 10}
+	restored := &exitTrackingProcess{pid: 20}
+
+	exitInitial(initial, restored)
+	if initial.calls != 0 {
+		t.Fatal("initial process exited while the restored one still runs")
+	}
+
+	restored.SetExited(137)
+	exitInitial(initial, restored)
+	if initial.ExitStatus() != 137 {
+		t.Fatalf("initial process not exited with restored status: %+v", initial)
+	}
+}
