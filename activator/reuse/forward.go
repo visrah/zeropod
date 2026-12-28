@@ -182,4 +182,3 @@ func (fwd *forwarder) connect(ctx context.Context, port uint16, addr string) (ne
 		}
 	}
 }
-
