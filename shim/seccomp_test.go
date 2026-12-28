@@ -34,8 +34,9 @@ func TestDenyIOUring(t *testing.T) {
 		p := run(t, `{"linux":{"seccomp":{"defaultAction":"SCMP_ACT_ERRNO","syscalls":[
 			{"names":["read","io_uring_setup"],"action":"SCMP_ACT_ALLOW"},
 			{"names":["io_uring_setup"],"action":"SCMP_ACT_ALLOW"}]}}}`)
-		require.Len(t, p["syscalls"], 1)
+		require.Len(t, p["syscalls"], 2)
 		assert.Equal(t, []any{"read"}, p["syscalls"].([]any)[0].(map[string]any)["names"])
+		assert.Equal(t, "SCMP_ACT_ERRNO", p["syscalls"].([]any)[1].(map[string]any)["action"])
 	})
 
 	t.Run("default allow profile", func(t *testing.T) {

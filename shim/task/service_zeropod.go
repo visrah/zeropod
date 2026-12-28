@@ -1,6 +1,8 @@
 package task
 
 import (
+	"github.com/containerd/errdefs/pkg/errgrpc"
+	"github.com/containerd/containerd/v2/pkg/protobuf"
 	"context"
 	"errors"
 	"fmt"
@@ -264,6 +266,21 @@ func (w *wrapper) getZeropodContainer(id string) (*zshim.Container, bool) {
 	return container, ok
 }
 
+// Wait answers for the init process of a zeropod container, see
+// [zshim.Container.WaitInit].
+func (w *wrapper) Wait(ctx context.Context, r *taskAPI.WaitRequest) (*taskAPI.WaitResponse, error) {
+	if c, ok := w.getZeropodContainer(r.ID); ok && r.ExecID == "" {
+		status, exitedAt, ok, err := c.WaitInit(ctx)
+		if err != nil {
+			return nil, errgrpc.ToGRPC(err)
+		}
+		if ok {
+			return &taskAPI.WaitResponse{ExitStatus: uint32(status), ExitedAt: protobuf.ToTimestamp(exitedAt)}, nil
+		}
+	}
+	return w.service.Wait(ctx, r)
+}
+
 func (w *wrapper) Exec(ctx context.Context, r *taskAPI.ExecProcessRequest) (*emptypb.Empty, error) {
 	zeropodContainer, ok := w.getZeropodContainer(r.ID)
 	if !ok {
@@ -276,7 +293,8 @@ func (w *wrapper) Exec(ctx context.Context, r *taskAPI.ExecProcessRequest) (*emp
 	if scaledDown {
 		log.G(ctx).Printf("got exec for scaled down container, restoring")
 
-		if _, _, err := zeropodContainer.Restore(ctx); err != nil && !errors.Is(err, zshim.ErrAlreadyRestored) {
+		// cancelling a restore half way loses the container and its snapshot
+		if _, _, err := zeropodContainer.Restore(context.WithoutCancel(ctx)); err != nil && !errors.Is(err, zshim.ErrAlreadyRestored) {
 			if errors.Is(err, zshim.ErrNoCapacity) {
 				log.G(ctx).Info("no capacity to restore for exec")
 				w.execDone(zeropodContainer, r.ExecID)

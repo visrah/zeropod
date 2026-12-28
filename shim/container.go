@@ -506,6 +506,22 @@ func (c *Container) InitialProcess() process.Process {
 	return c.initialProcess
 }
 
+// WaitInit blocks until the container's init process exits. Every restore
+// replaces the process object and a checkpoint never completes the one it
+// replaces, so only the first one is certain to be completed. The runtime waits
+// again after it restarts and would otherwise never learn of the exit. ok is
+// false if the container has no init process yet.
+func (c *Container) WaitInit(ctx context.Context) (status int, exitedAt time.Time, ok bool, err error) {
+	p := c.InitialProcess()
+	if p == nil {
+		return 0, time.Time{}, false, nil
+	}
+	if err := p.Wait(ctx); err != nil {
+		return 0, time.Time{}, true, err
+	}
+	return p.ExitStatus(), p.ExitedAt(), true, nil
+}
+
 func (c *Container) StopActivator(ctx context.Context) {
 	if c.activator != nil {
 		c.activator.Stop(ctx)

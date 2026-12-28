@@ -64,11 +64,9 @@ func DenyIOUring(bundle string) error {
 				kept = append(kept, rule)
 			}
 		}
-		// with a default which denies, leaving the call out is enough
-		if profile["defaultAction"] == "SCMP_ACT_ALLOW" || profile["defaultAction"] == "SCMP_ACT_LOG" {
-			kept = append(kept, deny)
-		}
-		profile["syscalls"] = kept
+		// always explicit: a default of kill or trace would otherwise apply, and
+		// a default of errno would answer EPERM instead of ENOSYS
+		profile["syscalls"] = append(kept, deny)
 	}
 
 	out, err := json.Marshal(doc)
