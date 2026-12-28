@@ -130,6 +130,7 @@ func (c *Container) restore(ctx context.Context) (*runc.Container, process.Proce
 
 	if createReq.Checkpoint != "" {
 		c.removeStaleSysV(ctx)
+		go prefetchPages(createReq.Checkpoint)
 	}
 
 	// a boost of an earlier restore may still be running, end it first
