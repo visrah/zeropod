@@ -5,16 +5,5 @@ patches:
       - op: add
         path: /spec/template/spec/initContainers/0/args/-
         value: -uninstall
-      - op: replace
-        path: /spec/template/spec/initContainers/0/volumeMounts/2
-        value:
-          mountPath: /opt
-          name: opt
-      - op: replace
-        path: /spec/template/spec/volumes/2
-        value:
-          hostPath:
-            path: /opt
-          name: opt
     target:
       kind: DaemonSet

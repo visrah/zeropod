@@ -372,6 +372,10 @@ func (r podReconciler) updateNodeResources(ctx context.Context) (time.Duration, 
 		}
 		return 0, nil
 	}
+	if ok {
+		// look again, usage can drop without any pod event
+		return capacity.MinTaintDuration, nil
+	}
 	return 0, nil
 }
 

@@ -298,7 +298,16 @@ func (bpf *BPF) loadOrAttachTCXLink(iface *net.Interface, program *ebpf.Program,
 	pinPath := tcxLinkPath(bpf.pid, iface.Name, attach)
 	l, err := link.LoadPinnedLink(pinPath, nil)
 	if err == nil {
-		return l, nil
+		// a pin left behind by a shim which was killed, found again because
+		// its pid was reused, is detached from its interface
+		info, err := l.Info()
+		if err != nil || info.TCX() == nil || info.TCX().Ifindex == uint32(iface.Index) {
+			return l, nil
+		}
+		_ = l.Close()
+		if err := os.Remove(pinPath); err != nil {
+			return nil, fmt.Errorf("removing stale pin %s: %w", pinPath, err)
+		}
 	}
 	l, err = link.AttachTCX(link.TCXOptions{
 		Interface: iface.Index,

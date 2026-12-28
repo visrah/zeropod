@@ -151,6 +151,8 @@ func newShimClient(ctx context.Context, sock string) (v1.ShimClient, error) {
 	return v1.NewShimClient(ttrpc.NewClient(conn)), nil
 }
 
+var statusBackoff = wait.Backoff{Duration: time.Second, Factor: 2, Steps: 6}
+
 func (s *subscriber) receive(ctx context.Context) error {
 	for {
 		status, err := s.subscribeClient.Recv()
@@ -164,8 +166,14 @@ func (s *subscriber) receive(ctx context.Context) error {
 		}
 		clog := s.log.With("container", status.Name, "pod", status.PodName,
 			"namespace", status.PodNamespace, "phase", status.Phase)
-		if err := s.onStatus(ctx, status); err != nil {
-			clog.Error("handling status update", "err", err)
+		// the pod would keep the wrong label and requests until its next
+		// transition, so try again. Later statuses wait, which keeps the order.
+		var lastErr error
+		if err := wait.ExponentialBackoffWithContext(ctx, statusBackoff, func(ctx context.Context) (bool, error) {
+			lastErr = s.onStatus(ctx, status)
+			return lastErr == nil || apierrors.IsNotFound(lastErr) || apierrors.IsInvalid(lastErr), nil
+		}); err != nil || lastErr != nil {
+			clog.Error("handling status update", "err", lastErr)
 		}
 	}
 

@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/containerd/ttrpc"
 	v1 "github.com/laravel/zeropod/api/shim/v1"
@@ -127,11 +128,15 @@ func (c *Collector) Collect(ch chan<- prometheus.Metric) {
 		return
 	}
 
+	c.running.Reset()
 	for _, sock := range socks {
 		sockName := filepath.Join(v1.ShimSocketPath, sock.Name())
 		c.log.Debug("getting metrics", "name", sockName)
 
-		shimMetrics, err := collectMetricsOverTTRPC(context.Background(), sockName)
+		// one hung shim must not block the metrics of all the others
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		shimMetrics, err := collectMetricsOverTTRPC(ctx, sockName)
+		cancel()
 		if err != nil {
 			c.log.Error("getting metrics", "err", err)
 			// we still want to read the rest of the sockets

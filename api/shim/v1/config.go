@@ -508,8 +508,13 @@ func (cfg *Config) Write(optPath string) error {
 	if err := os.MkdirAll(filepath.Join(optPath, ConfigDir), os.ModePerm); err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(optPath, ConfigDir, ConfigFileName), b, 0600); err != nil {
-		return fmt.Errorf("unable to write shim file: %w", err)
+	// through a rename, a shim may be reading the file
+	path := filepath.Join(optPath, ConfigDir, ConfigFileName)
+	if err := os.WriteFile(path+".new", b, 0600); err != nil {
+		return fmt.Errorf("unable to write config file: %w", err)
+	}
+	if err := os.Rename(path+".new", path); err != nil {
+		return fmt.Errorf("unable to write config file: %w", err)
 	}
 	return nil
 }

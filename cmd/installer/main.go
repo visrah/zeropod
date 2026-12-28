@@ -206,12 +206,25 @@ func installCriu(ctx context.Context) error {
 		return err
 	}
 
+	// Running shims use these files, and unpacking over them would leave a
+	// wake or a checkpoint with a half written binary. So unpack aside and move
+	// each file into place.
+	opt := optPath(ctx, containerRuntime(*runtime))
+	staging := filepath.Join(opt, ".staging")
+	if err := os.RemoveAll(staging); err != nil {
+		return err
+	}
+	//nolint:errcheck
+	defer os.RemoveAll(staging)
 	if err := client.Install(
 		ctx, image, containerd.WithInstallLibs,
 		containerd.WithInstallReplace,
-		containerd.WithInstallPath(optPath(ctx, containerRuntime(*runtime))),
+		containerd.WithInstallPath(staging),
 	); err != nil {
 		return err
+	}
+	if err := moveInstalled(staging, opt); err != nil {
+		return fmt.Errorf("moving criu into place: %w", err)
 	}
 
 	// write the criu config
@@ -238,32 +251,21 @@ func installRuntime(ctx context.Context, runtime containerRuntime) error {
 	// note that if the shim binary already exists, we simply switch it out with
 	// the new one but existing zeropods will have to be deleted to use the
 	// updated shim.
-	shimDest := filepath.Join(opt, binPath, shimBinaryName)
-	if err := os.Remove(shimDest); err != nil {
-		log.Printf("unable to remove shim binary, continuing with install: %s", err)
-	}
-
-	shim, err := os.ReadFile(runtimePath)
-	if err != nil {
-		return fmt.Errorf("unable to read shim file: %w", err)
-	}
-
-	if err := os.WriteFile(shimDest, shim, 0755); err != nil {
-		return fmt.Errorf("unable to write shim file: %w", err)
-	}
-
-	netinfoDest := filepath.Join(opt, binPath, nodev1.NetinfoBinary)
-	if err := os.Remove(netinfoDest); err != nil {
-		log.Printf("unable to remove netinfo binary, continuing with install: %s", err)
-	}
-
-	netinfo, err := os.ReadFile(filepath.Join(buildPath, nodev1.NetinfoBinary))
-	if err != nil {
-		return fmt.Errorf("unable to read netinfo file: %w", err)
-	}
-
-	if err := os.WriteFile(netinfoDest, netinfo, 0755); err != nil {
-		return fmt.Errorf("unable to write netinfo file: %w", err)
+	for src, name := range map[string]string{
+		runtimePath: shimBinaryName,
+		filepath.Join(buildPath, nodev1.NetinfoBinary): nodev1.NetinfoBinary,
+	} {
+		data, err := os.ReadFile(src)
+		if err != nil {
+			return fmt.Errorf("unable to read %s: %w", name, err)
+		}
+		dest := filepath.Join(opt, binPath, name)
+		if err := replaceFile(dest, data, 0755); err != nil {
+			return fmt.Errorf("unable to write %s: %w", name, err)
+		}
+		if err := recordInstalled(opt, filepath.Join(binPath, name)); err != nil {
+			return err
+		}
 	}
 
 	cfg, err := v1.Load(opt)
@@ -339,13 +341,19 @@ func installRuntime(ctx context.Context, runtime containerRuntime) error {
 }
 
 func restartUnit(ctx context.Context, conn *dbus.Conn, service string) error {
-	ch := make(chan string)
+	ch := make(chan string, 1)
 	if _, err := conn.TryRestartUnitContext(ctx, service, "replace", ch); err != nil {
-		return fmt.Errorf("unable to restart %s", service)
+		return fmt.Errorf("unable to restart %s: %w", service, err)
 	}
-	<-ch
-
-	return nil
+	select {
+	case result := <-ch:
+		if result != "done" {
+			return fmt.Errorf("restarting %s: %s", service, result)
+		}
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func configureContainerd(ctx context.Context, runtime containerRuntime) (restartRequired bool, err error) {
@@ -724,8 +732,10 @@ func inClusterClient() (kubernetes.Interface, error) {
 // runUninstall removes all components installed by zeropod and restores the
 // original configuration.
 func runUninstall(ctx context.Context, client kubernetes.Interface, runtime containerRuntime) error {
-	if err := os.RemoveAll(optPath(ctx, runtime)); err != nil {
-		return fmt.Errorf("removing opt path: %w", err)
+	// only our own files: the opt path can be a directory of the runtime, on
+	// k3s it holds all of containerd's images and containers
+	if err := removeInstalled(optPath(ctx, runtime)); err != nil {
+		return fmt.Errorf("removing installed files: %w", err)
 	}
 
 	if err := restoreContainerdConfig(runtime, defaultContainerdConfigPath); err != nil {

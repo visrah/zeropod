@@ -26,6 +26,8 @@ type Redirector struct {
 	log           *slog.Logger
 	activatorOpts []activator.BPFOpts
 	kubeletAddr   *netip.Addr
+	// kubeletMu guards the first write of kubeletAddr, by concurrent probes
+	kubeletMu sync.Mutex
 }
 
 type sandbox struct {
@@ -69,6 +71,8 @@ func AttachRedirectors(ctx context.Context, log *slog.Logger, activatorOpts ...a
 
 // InitKubeletAddr sets the kubelet addr on the [Redirector] if it's unset.
 func (r *Redirector) InitKubeletAddr(addr netip.Addr) error {
+	r.kubeletMu.Lock()
+	defer r.kubeletMu.Unlock()
 	if r.kubeletAddr != nil {
 		return nil
 	}

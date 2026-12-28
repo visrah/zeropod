@@ -733,23 +733,32 @@ func proxy(ctx context.Context, conn1, conn2 net.Conn) error {
 	go cp(done, errors, conn2, conn1)
 	go cp(done, errors, conn1, conn2)
 
-	select {
-	case <-ctx.Done():
-		log.G(ctx).Printf("context done with: %s", ctx.Err())
-		return nil
-	case <-done:
-		return nil
-	case err := <-errors:
-		return err
+	for range 2 {
+		select {
+		case <-ctx.Done():
+			log.G(ctx).Printf("context done with: %s", ctx.Err())
+			return nil
+		case <-done:
+		case err := <-errors:
+			return err
+		}
 	}
+	return nil
 }
 
 func cp(done chan struct{}, errors chan error, dst io.Writer, src io.Reader) {
 	_, err := io.Copy(dst, src)
-	done <- struct{}{}
 	if err != nil {
 		errors <- err
+		return
 	}
+	// pass the end of this direction on, the other one may still have data
+	if w, ok := dst.(interface{ CloseWrite() error }); ok {
+		_ = w.CloseWrite()
+		done <- struct{}{}
+		return
+	}
+	errors <- nil
 }
 
 func FreePort() (int, error) {

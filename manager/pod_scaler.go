@@ -76,6 +76,14 @@ func (ps *PodScaler) reconcileContainerResources(ctx context.Context, pod *corev
 		}
 
 		current := container.Resources.Requests
+		// an awake container with other requests than recorded was resized,
+		// the next wake must not undo that
+		if phase == v1.ContainerPhase_SCALED_DOWN && !ps.isUpToDate(initial, current, phase) {
+			if err := recordRequests(pod, container.Name, current); err != nil {
+				return fmt.Errorf("recording resized requests: %w", err)
+			}
+			initial = current.DeepCopy()
+		}
 		if ps.isUpToDate(initial, current, phase) {
 			clog.Debug("container is up to date", "initial", printResources(initial))
 			continue
@@ -174,6 +182,37 @@ func SetAnnotations(pod *corev1.Pod) error {
 		pod.Annotations[MemoryAnnotationKey] = string(val)
 	}
 
+	return nil
+}
+
+// recordRequests replaces the requests of one container in the annotations
+// which a wake restores them from.
+func recordRequests(pod *corev1.Pod, container string, requests corev1.ResourceList) error {
+	for key, name := range map[string]corev1.ResourceName{
+		CPUAnnotationKey:    corev1.ResourceCPU,
+		MemoryAnnotationKey: corev1.ResourceMemory,
+	} {
+		quantity, ok := requests[name]
+		if !ok || quantity.Equal(emptyQuantity) || quantity.Equal(ScaledDownCPU) && name == corev1.ResourceCPU ||
+			quantity.Equal(ScaledDownMemory) && name == corev1.ResourceMemory {
+			continue
+		}
+		values := containerResource{}
+		if old, ok := pod.Annotations[key]; ok {
+			if err := json.Unmarshal([]byte(old), &values); err != nil {
+				return err
+			}
+		}
+		values[container] = quantity
+		data, err := json.Marshal(values)
+		if err != nil {
+			return err
+		}
+		if pod.Annotations == nil {
+			pod.Annotations = map[string]string{}
+		}
+		pod.Annotations[key] = string(data)
+	}
 	return nil
 }
 

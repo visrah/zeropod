@@ -1,0 +1,9 @@
+resources:
+  - ../../k3s
+patches:
+  - patch: |-
+      - op: add
+        path: /spec/template/spec/initContainers/0/args/-
+        value: -uninstall
+    target:
+      kind: DaemonSet
