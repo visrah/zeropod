@@ -62,7 +62,7 @@ func TestRestoreFailureIsFinal(t *testing.T) {
 	wg.Wait()
 
 	assert.True(t, c.restoreFailed)
-	assert.EqualValues(t, 1, c.metrics.RestoreErrors, "only the first restore should be attempted")
+	assert.EqualValues(t, 2, c.metrics.RestoreErrors, "the snapshot is tried twice, by the first caller only")
 	assert.EqualValues(t, 1, proc.exitStatus.Load())
 }
 

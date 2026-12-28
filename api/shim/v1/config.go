@@ -53,6 +53,7 @@ const (
 	defaultProxyTimeout      = time.Second * 5
 	defaultConnectTimeout    = time.Second * 5
 	defaultRestoreCPUBoost   = time.Second
+	maxRestoreCPUBoost       = 30 * time.Second
 	defaultStopTimeout       = time.Second * 30
 	containersDelim          = ","
 	portsDelim               = containersDelim
@@ -242,6 +243,8 @@ func NewConfig(ctx context.Context, spec *specs.Spec) (*Config, error) {
 		} else if restoreCPUBoost < 0 {
 			return nil, fmt.Errorf("%s must not be negative", RestoreCPUBoostAnnotationKey)
 		}
+		// the limit is lifted for this long, which must stay a burst
+		restoreCPUBoost = min(restoreCPUBoost, maxRestoreCPUBoost)
 	}
 
 	allowIOUring := false

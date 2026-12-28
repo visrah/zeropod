@@ -301,6 +301,11 @@ func (w *wrapper) Exec(ctx context.Context, r *taskAPI.ExecProcessRequest) (*emp
 				return &emptypb.Empty{}, fmt.Errorf("no capacity to restore for exec")
 			}
 
+			if errors.Is(err, zshim.ErrNotAttempted) {
+				w.execDone(zeropodContainer, r.ExecID)
+				return &emptypb.Empty{}, errgrpc.ToGRPC(err)
+			}
+
 			// restore failed, this is currently unrecoverable, so we set the
 			// process to exited and let the runtime recreate it.
 			zeropodContainer.Process().SetExited(1)
@@ -362,6 +367,7 @@ func (w *wrapper) Delete(ctx context.Context, r *taskAPI.DeleteRequest) (*taskAP
 	log.G(ctx).Infof("delete called in zeropod: %s", zeropodContainer.ID())
 
 	if r.ExecID == "" {
+		zeropodContainer.MarkStopping()
 		zeropodContainer.Stop(ctx)
 		// the exit reaches the initial process when its event is published,
 		// which can be after this. Waiters must not be left behind.
@@ -415,11 +421,10 @@ func (w *wrapper) Update(ctx context.Context, r *taskAPI.UpdateTaskRequest) (*em
 		}
 	}
 	if resources := r.GetResources().GetValue(); len(resources) > 0 {
+		// fail also for a running container, whose next wake would otherwise
+		// come back with the old limits. The kubelet retries.
 		if err := zeropodContainer.SetResources(resources); err != nil {
-			if scaledDown {
-				return nil, fmt.Errorf("recording resources of scaled down container: %w", err)
-			}
-			log.G(ctx).WithError(err).Error("recording resources, a restore will use the previous ones")
+			return nil, fmt.Errorf("recording resources: %w", err)
 		}
 	}
 	return &emptypb.Empty{}, nil
@@ -479,6 +484,9 @@ func (w *wrapper) Kill(ctx context.Context, r *taskAPI.KillRequest) (*emptypb.Em
 				return &emptypb.Empty{}, nil
 			}
 		}
+
+		// from here on nothing may wake or sleep it
+		zeropodContainer.MarkStopping()
 
 		if zeropodContainer.ScaledDown() {
 			log.G(ctx).Infof("requested scaled down process %d to be killed", zeropodContainer.Process().Pid())

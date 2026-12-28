@@ -38,6 +38,9 @@ var (
 	ErrRestoreDial          = errors.New("failed to connect to node socket")
 	ErrInvalidCheckpoint    = errors.New("checkpoint data invalid")
 	ErrRecoveryFailed       = errors.New("restore recovery failed")
+	// ErrNotAttempted means no restore was started, so the container is still
+	// intact and must not be exited.
+	ErrNotAttempted = errors.New("restore not attempted")
 )
 
 // Restore starts the container either from a checkpoint or from scratch
@@ -69,6 +72,9 @@ func (c *Container) restoreAs(ctx context.Context, quiet bool) (*runc.Container,
 		}
 		return nil, nil, ErrAlreadyRestored
 	}
+	if c.stopping.Load() {
+		return nil, nil, fmt.Errorf("%w: container is stopping", ErrNotAttempted)
+	}
 	// without a scale down there is nothing to put a quiet wake back to sleep
 	c.quiet.Store(quiet && c.cfg.ScaleDownDuration != 0)
 	c.quietSince.Store(time.Now().UnixNano())
@@ -80,7 +86,7 @@ func (c *Container) restoreAs(ctx context.Context, quiet bool) (*runc.Container,
 		if resp.RedirectAddr != "" {
 			c.activator.SetConnectTimeout(time.Duration(c.cfg.ForwardConnectTimeout))
 			if err := c.activator.ForwardToTarget(ctx, resp.RedirectAddr); err != nil {
-				return nil, nil, err
+				return nil, nil, fmt.Errorf("%w: %w", ErrNotAttempted, err)
 			}
 		}
 		return nil, nil, ErrNoCapacity
@@ -88,12 +94,23 @@ func (c *Container) restoreAs(ctx context.Context, quiet bool) (*runc.Container,
 	// a caller that gave up while waiting for room must not start a restore
 	// which can only fail and take the container with it
 	if err := ctx.Err(); err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%w: %w", ErrNotAttempted, err)
 	}
 	cont, p, err := c.restore(ctx)
+	// D: a failure may be passing, and the snapshot is the only copy of the
+	// memory, so try it once more before giving it up
+	if err != nil && !c.cfg.DisableCheckpointing {
+		log.G(ctx).Errorf("restore failed, trying the snapshot again: %s", err)
+		if killErr := killCgroupProcesses(c.cgroup); killErr != nil {
+			log.G(ctx).WithError(killErr).Warn("killing leftover processes after failed restore")
+		}
+		cont, p, err = c.restore(ctx)
+	}
 	if err != nil && !c.cfg.DisableCheckpointing {
 		log.G(ctx).Errorf("restore failed, disabling checkpointing and retrying: %s", err)
 		c.disableCheckpointing()
+		// a quiet wake which starts over has to be reported as running
+		c.quiet.Store(false)
 		cont, p, err = c.restore(ctx)
 		if err != nil {
 			c.restoreFailed = true
@@ -107,9 +124,13 @@ func (c *Container) restoreAs(ctx context.Context, quiet bool) (*runc.Container,
 	return cont, p, err
 }
 
-func (c *Container) restore(ctx context.Context) (*runc.Container, process.Process, error) {
-	// cleanup image regardless of success/failure
-	defer c.deleteImageAsync(ctx)
+func (c *Container) restore(ctx context.Context) (_ *runc.Container, _ process.Process, retErr error) {
+	// a failed restore keeps the image for another attempt
+	defer func() {
+		if retErr == nil || c.cfg.DisableCheckpointing {
+			c.deleteImageAsync(ctx)
+		}
+	}()
 	beforeRestore := time.Now()
 
 	createReq := &task.CreateTaskRequest{

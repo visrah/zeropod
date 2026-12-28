@@ -28,7 +28,7 @@ const (
 var (
 	containerIDRe = regexp.MustCompile(`^[0-9a-f]{64}$`)
 	// gcTrashRe matches dirs this GC renamed but failed to delete completely.
-	gcTrashRe = regexp.MustCompile(`^[0-9a-f]{64}\.gc-[0-9]+$`)
+	gcTrashRe = regexp.MustCompile(`^[0-9a-f]{64}\.(gc|del)-[0-9]+$`)
 )
 
 // ContainerLister returns the IDs of all containers known to the container

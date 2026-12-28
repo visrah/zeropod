@@ -67,6 +67,8 @@ type Container struct {
 	// checkpointFallback is set when checkpointing had to be disabled at
 	// runtime after a failure, so a config reload does not undo it.
 	checkpointFallback atomic.Bool
+	// stopping is set once the container is killed or deleted.
+	stopping atomic.Bool
 	// checkpointFailures counts scale downs that failed in a row.
 	checkpointFailures atomic.Int32
 	cpuSample          cpuSample
@@ -226,6 +228,10 @@ func (c *Container) scheduleScaleDownIn(in time.Duration) {
 		log.G(c.context).Info("scale down is disabled")
 		return
 	}
+	if c.checkpointFallback.Load() {
+		log.G(c.context).Info("staying awake, checkpointing failed before and killing would lose the memory")
+		return
+	}
 
 	log.G(c.context).Infof("scheduling scale down in %s", in)
 	if c.scaleDownTimer == nil {
@@ -253,7 +259,9 @@ func (c *Container) quietCheck() {
 		c.promote()
 		return
 	}
-	if err := c.scaleDown(c.context); err != nil {
+	// a client may connect while this is going to sleep
+	since := time.Unix(0, c.quietSince.Load())
+	if err := c.scaleDownIfIdle(c.context, &since); err != nil {
 		log.G(c.context).Warnf("sleeping again after a quiet wake failed: %s", err)
 		c.promote()
 	}
@@ -294,7 +302,9 @@ func (c *Container) scaleDownCheck() {
 	if errors.Is(err, activator.NoActivityRecordedErr{}) {
 		log.G(c.context).Info(err)
 	} else if err != nil {
-		log.G(c.context).Warnf("unable to get last TCP activity from tracker: %s", err)
+		log.G(c.context).Warnf("unable to get last TCP activity from tracker, staying awake: %s", err)
+		c.scaleDownTimer.Reset(c.cfg.ScaleDownDuration)
+		return
 	} else {
 		log.G(c.context).Infof("last activity was %s ago", time.Since(last))
 
@@ -338,8 +348,9 @@ func (c *Container) scaleDownCheck() {
 		// A failed dump leaves the process running, so it is safe to try
 		// again later. Only give up on checkpointing when it keeps failing.
 		if n := c.checkpointFailures.Add(1); n >= maxCheckpointFailures {
-			log.G(c.context).Errorf("scale down failed %d times in a row, disabling checkpointing: %s", n, err)
+			log.G(c.context).Errorf("scale down failed %d times in a row, staying awake from now on: %s", n, err)
 			c.disableCheckpointing()
+			return
 		} else {
 			log.G(c.context).Warnf("scale down failed (%d of %d), will try again: %s", n, maxCheckpointFailures, err)
 		}
@@ -528,7 +539,16 @@ func (c *Container) StopActivator(ctx context.Context) {
 	}
 }
 
+// MarkStopping waits for a wake or scale down in progress and prevents any
+// further one. It must not be called with CheckpointRestore held.
+func (c *Container) MarkStopping() {
+	c.CheckpointRestore.Lock()
+	defer c.CheckpointRestore.Unlock()
+	c.stopping.Store(true)
+}
+
 func (c *Container) Stop(ctx context.Context) {
+	c.stopping.Store(true)
 	c.cancelInit()
 	c.CancelScaleDown()
 	c.cancelDryRunPoll()
@@ -770,7 +790,7 @@ func (c *Container) restoreHandler(ctx context.Context) activator.RestoreHook {
 
 func (c *Container) wakeHandler(ctx context.Context, quiet bool) activator.RestoreHook {
 	return func() (int, error) {
-		restoredContainer, _, err := c.restoreAs(ctx, quiet)
+		_, _, err := c.restoreAs(ctx, quiet)
 		if err != nil {
 			if errors.Is(err, ErrAlreadyRestored) {
 				log.G(ctx).Info("container is already restored, ignoring request")
@@ -780,6 +800,10 @@ func (c *Container) wakeHandler(ctx context.Context, quiet bool) activator.Resto
 				log.G(ctx).Info("no capacity to restore, requests are being forwarded")
 				return 0, nil
 			}
+			if errors.Is(err, ErrNotAttempted) {
+				log.G(ctx).WithError(err).Info("not restoring")
+				return 0, err
+			}
 			// restore failed unrecoverably, so we set the process to exited and
 			// let the runtime recreate it.
 			c.Process().SetExited(1)
@@ -787,7 +811,6 @@ func (c *Container) wakeHandler(ctx context.Context, quiet bool) activator.Resto
 			log.G(ctx).Errorf("error restoring container, exiting process: %s", err)
 			return 0, err
 		}
-		c.Container = restoredContainer
 		if !quiet {
 			c.ScheduleScaleDown()
 			return c.Pid(), nil

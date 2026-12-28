@@ -100,8 +100,9 @@ func TestSnapshotGC(t *testing.T) {
 		"uppercase hex name": {
 			setup: func(t *testing.T, r string) string { return mkSnapshot(t, r, strings.Repeat("A", 64), old) },
 		},
-		"shim trash dir is not ours": {
-			setup: func(t *testing.T, r string) string { return mkSnapshot(t, r, gcID("a")+".del-123", old) },
+		"trash a shim left behind is removed": {
+			setup:       func(t *testing.T, r string) string { return mkSnapshot(t, r, gcID("a")+".del-123", time.Minute) },
+			wantRemoved: true,
 		},
 		"file instead of dir": {
 			setup: func(t *testing.T, r string) string {

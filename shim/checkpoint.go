@@ -41,7 +41,11 @@ func (c *Container) scaleDownIfIdle(ctx context.Context, seen *time.Time) error 
 	c.CheckpointRestore.Lock()
 	defer c.CheckpointRestore.Unlock()
 
-	if c.ScaledDown() {
+	if c.ScaledDown() || c.stopping.Load() {
+		return nil
+	}
+	// only the annotation may scale down by killing, see checkpointFallback
+	if c.checkpointFallback.Load() {
 		return nil
 	}
 
@@ -113,6 +117,7 @@ func (c *Container) prepareSnapshotDir() (string, string, error) {
 }
 
 func (c *Container) checkpoint(ctx context.Context) error {
+	c.cpuBoost.finish()
 	snapshotDir, workDir, err := c.prepareSnapshotDir()
 	if err != nil {
 		return err

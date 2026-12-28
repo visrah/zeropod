@@ -38,12 +38,13 @@ func (c *Container) Evac(ctx context.Context, scaledDown bool) error {
 	var err error
 	c.evacuation.Do(func() {
 		if scaledDown {
-			defer func() {
-				log.G(ctx).Info("migration done, starting drain")
-				c.startConnectionDrain()
-				c.evacDrainStarted.Store(true)
-			}()
-			err = c.evacScaledDown(ctx)
+			if err = c.evacScaledDown(ctx); err != nil {
+				c.returnUpperDir(ctx)
+				return
+			}
+			log.G(ctx).Info("migration done, starting drain")
+			c.startConnectionDrain()
+			c.evacDrainStarted.Store(true)
 			return
 		}
 
@@ -55,6 +56,8 @@ func (c *Container) Evac(ctx context.Context, scaledDown bool) error {
 		defer cleanupEvacFiles(ctx, c.ID())
 		err = c.evac(ctx)
 		if err != nil {
+			// before cleanupEvacFiles removes the image
+			c.returnUpperDir(ctx)
 			b, err := os.ReadFile(filepath.Join(nodev1.WorkDirPath(c.ID()), "dump.log"))
 			if err != nil {
 				log.G(ctx).Errorf("error reading dump.log: %s", err)
@@ -317,39 +320,37 @@ func MoveImageToUpperDir(imageDir string, rootfs []*types.Mount) error {
 		return fmt.Errorf("finding upper storage dir: %w", err)
 	}
 
-	if err := renameAllSubDirs(from, upper); err != nil {
-		if clearErr := clearDir(upper); clearErr != nil {
-			return errors.Join(err, fmt.Errorf("clearing upper dir: %w", clearErr))
-		}
-		return err
-	}
-	return nil
+	return renameAllSubDirs(from, upper)
 }
 
-func clearDir(dir string) error {
-	entries, err := os.ReadDir(dir)
-	if err != nil {
-		return err
+// returnUpperDir puts the writable layer back after a failed evacuation.
+func (c *Container) returnUpperDir(ctx context.Context) {
+	if c.cfg.DisableMigrateData {
+		return
 	}
-	var errs []error
-	for _, e := range entries {
-		errs = append(errs, os.RemoveAll(filepath.Join(dir, e.Name())))
+	if err := MoveImageToUpperDir(nodev1.ImagePath(c.ID()), c.rootfs); err != nil {
+		log.G(ctx).WithError(err).Error("returning the container data after a failed evacuation")
 	}
-	return errors.Join(errs...)
 }
 
+// renameAllSubDirs moves everything in from to to, all of it or nothing.
 func renameAllSubDirs(from, to string) error {
 	dirs, err := os.ReadDir(from)
 	if err != nil {
 		return err
 	}
 
-	var errs []error
+	var moved []string
 	for _, dir := range dirs {
-		errs = append(errs, os.Rename(filepath.Join(from, dir.Name()), filepath.Join(to, dir.Name())))
+		if err := os.Rename(filepath.Join(from, dir.Name()), filepath.Join(to, dir.Name())); err != nil {
+			for _, name := range moved {
+				err = errors.Join(err, os.Rename(filepath.Join(to, name), filepath.Join(from, name)))
+			}
+			return err
+		}
+		moved = append(moved, dir.Name())
 	}
-
-	return errors.Join(errs...)
+	return nil
 }
 
 // upperDir returns the writable directory of the container from the rootfs
