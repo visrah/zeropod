@@ -210,8 +210,11 @@ func installCriu(ctx context.Context) error {
 	// wake or a checkpoint with a half written binary. So unpack aside and move
 	// each file into place.
 	opt := optPath(ctx, containerRuntime(*runtime))
-	staging := filepath.Join(opt, ".staging")
-	if err := os.RemoveAll(staging); err != nil {
+	if err := os.MkdirAll(opt, os.ModePerm); err != nil {
+		return err
+	}
+	staging, err := os.MkdirTemp(opt, ".zeropod-staging-")
+	if err != nil {
 		return err
 	}
 	//nolint:errcheck

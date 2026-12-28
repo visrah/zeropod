@@ -38,13 +38,7 @@ func (c *Container) Evac(ctx context.Context, scaledDown bool) error {
 	var err error
 	c.evacuation.Do(func() {
 		if scaledDown {
-			if err = c.evacScaledDown(ctx); err != nil {
-				c.returnUpperDir(ctx)
-				return
-			}
-			log.G(ctx).Info("migration done, starting drain")
-			c.startConnectionDrain()
-			c.evacDrainStarted.Store(true)
+			err = c.evacScaledDown(ctx)
 			return
 		}
 
@@ -53,11 +47,19 @@ func (c *Container) Evac(ctx context.Context, scaledDown bool) error {
 			return
 		}
 
-		defer cleanupEvacFiles(ctx, c.ID())
+		keepImage := false
+		defer func() {
+			if !keepImage {
+				cleanupEvacFiles(ctx, c.ID())
+			}
+		}()
 		err = c.evac(ctx)
 		if err != nil {
-			// before cleanupEvacFiles removes the image
-			c.returnUpperDir(ctx)
+			// before the image is removed, which is the only copy if this fails
+			if returnErr := c.returnUpperDir(); returnErr != nil {
+				log.G(ctx).WithError(returnErr).Errorf("returning the container data, keeping %s", nodev1.ImagePath(c.ID()))
+				keepImage = true
+			}
 			b, err := os.ReadFile(filepath.Join(nodev1.WorkDirPath(c.ID()), "dump.log"))
 			if err != nil {
 				log.G(ctx).Errorf("error reading dump.log: %s", err)
@@ -271,8 +273,13 @@ func (c *Container) evacScaledDown(ctx context.Context) error {
 		return err
 	}
 	if _, err := nodeClient.Evac(ctx, evacReq); err != nil {
-		return fmt.Errorf("requesting evac: %w", err)
+		// still locked, a wake must not start while the data is away
+		return errors.Join(fmt.Errorf("requesting evac: %w", err), c.returnUpperDir())
 	}
+	// also before the lock is released, a wake must see the drain
+	log.G(ctx).Info("migration done, starting drain")
+	c.startConnectionDrain()
+	c.evacDrainStarted.Store(true)
 	return nil
 }
 
@@ -324,13 +331,11 @@ func MoveImageToUpperDir(imageDir string, rootfs []*types.Mount) error {
 }
 
 // returnUpperDir puts the writable layer back after a failed evacuation.
-func (c *Container) returnUpperDir(ctx context.Context) {
+func (c *Container) returnUpperDir() error {
 	if c.cfg.DisableMigrateData {
-		return
+		return nil
 	}
-	if err := MoveImageToUpperDir(nodev1.ImagePath(c.ID()), c.rootfs); err != nil {
-		log.G(ctx).WithError(err).Error("returning the container data after a failed evacuation")
-	}
+	return MoveImageToUpperDir(nodev1.SnapshotPath(c.ID()), c.rootfs)
 }
 
 // renameAllSubDirs moves everything in from to to, all of it or nothing.

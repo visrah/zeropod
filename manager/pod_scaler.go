@@ -193,17 +193,18 @@ func recordRequests(pod *corev1.Pod, container string, requests corev1.ResourceL
 		MemoryAnnotationKey: corev1.ResourceMemory,
 	} {
 		quantity, ok := requests[name]
-		if !ok || quantity.Equal(emptyQuantity) || quantity.Equal(ScaledDownCPU) && name == corev1.ResourceCPU ||
-			quantity.Equal(ScaledDownMemory) && name == corev1.ResourceMemory {
-			continue
-		}
 		values := containerResource{}
 		if old, ok := pod.Annotations[key]; ok {
 			if err := json.Unmarshal([]byte(old), &values); err != nil {
 				return err
 			}
 		}
-		values[container] = quantity
+		// the whole pair as it is now, a removed request stays removed
+		if ok {
+			values[container] = quantity
+		} else {
+			delete(values, container)
+		}
 		data, err := json.Marshal(values)
 		if err != nil {
 			return err

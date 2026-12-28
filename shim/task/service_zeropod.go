@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/containerd/cgroups/v3"
@@ -485,8 +486,11 @@ func (w *wrapper) Kill(ctx context.Context, r *taskAPI.KillRequest) (*emptypb.Em
 			}
 		}
 
-		// from here on nothing may wake or sleep it
-		zeropodContainer.MarkStopping()
+		// from here on nothing may wake or sleep it, unless the signal is one
+		// which only tells the application to reload
+		if stopSignal(r.Signal) {
+			zeropodContainer.MarkStopping()
+		}
 
 		if zeropodContainer.ScaledDown() {
 			log.G(ctx).Infof("requested scaled down process %d to be killed", zeropodContainer.Process().Pid())
@@ -498,9 +502,25 @@ func (w *wrapper) Kill(ctx context.Context, r *taskAPI.KillRequest) (*emptypb.Em
 
 		log.G(ctx).Infof("requested container %s to be killed", r.ID)
 		zeropodContainer.CancelScaleDown()
+		resp, err := w.service.Kill(ctx, r)
+		if err != nil {
+			zeropodContainer.ClearStopping()
+		}
+		return resp, err
 	}
 
 	return w.service.Kill(ctx, r)
+}
+
+// stopSignal reports whether a signal can be meant to stop the container. Any
+// signal can be the stop signal of an image, so only the usual ones for a
+// reload are left out.
+func stopSignal(signal uint32) bool {
+	switch syscall.Signal(signal) {
+	case syscall.SIGHUP, syscall.SIGUSR1, syscall.SIGUSR2:
+		return false
+	}
+	return true
 }
 
 func (w *wrapper) processExits() {

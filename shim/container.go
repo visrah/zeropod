@@ -547,6 +547,11 @@ func (c *Container) MarkStopping() {
 	c.stopping.Store(true)
 }
 
+// ClearStopping undoes MarkStopping after a kill which was not delivered.
+func (c *Container) ClearStopping() {
+	c.stopping.Store(false)
+}
+
 func (c *Container) Stop(ctx context.Context) {
 	c.stopping.Store(true)
 	c.cancelInit()

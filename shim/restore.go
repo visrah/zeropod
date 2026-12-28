@@ -96,6 +96,9 @@ func (c *Container) restoreAs(ctx context.Context, quiet bool) (*runc.Container,
 	if err := ctx.Err(); err != nil {
 		return nil, nil, fmt.Errorf("%w: %w", ErrNotAttempted, err)
 	}
+	// from here on a caller which gives up must not cut a restore or its
+	// recovery short, the restore has its own timeout
+	ctx = context.WithoutCancel(ctx)
 	cont, p, err := c.restore(ctx)
 	// D: a failure may be passing, and the snapshot is the only copy of the
 	// memory, so try it once more before giving it up
@@ -127,7 +130,7 @@ func (c *Container) restoreAs(ctx context.Context, quiet bool) (*runc.Container,
 func (c *Container) restore(ctx context.Context) (_ *runc.Container, _ process.Process, retErr error) {
 	// a failed restore keeps the image for another attempt
 	defer func() {
-		if retErr == nil || c.cfg.DisableCheckpointing {
+		if retErr == nil {
 			c.deleteImageAsync(ctx)
 		}
 	}()

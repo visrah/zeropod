@@ -180,6 +180,14 @@ func (b bufConn) Peek(n int) ([]byte, error) {
 	return b.r.Peek(n)
 }
 
+// CloseWrite keeps the half close of the wrapped connection usable.
+func (b bufConn) CloseWrite() error {
+	if w, ok := b.Conn.(interface{ CloseWrite() error }); ok {
+		return w.CloseWrite()
+	}
+	return b.Conn.Close()
+}
+
 func (b bufConn) Read(p []byte) (int, error) {
 	return b.r.Read(p)
 }

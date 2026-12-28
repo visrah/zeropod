@@ -169,7 +169,14 @@ func (s *subscriber) receive(ctx context.Context) error {
 		// the pod would keep the wrong label and requests until its next
 		// transition, so try again. Later statuses wait, which keeps the order.
 		var lastErr error
+		attempt := 0
 		if err := wait.ExponentialBackoffWithContext(ctx, statusBackoff, func(ctx context.Context) (bool, error) {
+			// by the time of a retry the pod may have been replaced by one of
+			// the same name, which this status says nothing about
+			if attempt++; attempt > 1 && s.replaced(ctx, status) {
+				lastErr = nil
+				return true, nil
+			}
 			lastErr = s.onStatus(ctx, status)
 			return lastErr == nil || apierrors.IsNotFound(lastErr) || apierrors.IsInvalid(lastErr), nil
 		}); err != nil || lastErr != nil {
@@ -178,6 +185,21 @@ func (s *subscriber) receive(ctx context.Context) error {
 	}
 
 	return nil
+}
+
+// replaced reports whether the pod now runs another container than the one the
+// status is about.
+func (s *subscriber) replaced(ctx context.Context, status *v1.ContainerStatus) bool {
+	pod := &corev1.Pod{}
+	if err := s.kube.Get(ctx, types.NamespacedName{Name: status.PodName, Namespace: status.PodNamespace}, pod); err != nil {
+		return false
+	}
+	for _, c := range pod.Status.ContainerStatuses {
+		if c.Name == status.Name {
+			return c.ContainerID != "" && status.Id != "" && !strings.HasSuffix(c.ContainerID, status.Id)
+		}
+	}
+	return false
 }
 
 func (s *subscriber) onStatus(ctx context.Context, status *v1.ContainerStatus) error {
