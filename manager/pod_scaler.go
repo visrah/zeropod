@@ -78,11 +78,15 @@ func (ps *PodScaler) reconcileContainerResources(ctx context.Context, pod *corev
 		current := container.Resources.Requests
 		// an awake container with other requests than recorded was resized,
 		// the next wake must not undo that
-		if phase == v1.ContainerPhase_SCALED_DOWN && !ps.isUpToDate(initial, current, phase) {
+		// Or one resized while asleep, seen when it wakes.
+		if !ps.isUpToDate(initial, current, v1.ContainerPhase_SCALED_DOWN) && !ps.isUpToDate(initial, current, v1.ContainerPhase_RUNNING) {
 			if err := recordRequests(pod, container.Name, current); err != nil {
 				return fmt.Errorf("recording resized requests: %w", err)
 			}
-			initial = current.DeepCopy()
+			initial, err = InitialRequests(container, pod.Annotations)
+			if err != nil {
+				return err
+			}
 		}
 		if ps.isUpToDate(initial, current, phase) {
 			clog.Debug("container is up to date", "initial", printResources(initial))
@@ -198,6 +202,11 @@ func recordRequests(pod *corev1.Pod, container string, requests corev1.ResourceL
 			if err := json.Unmarshal([]byte(old), &values); err != nil {
 				return err
 			}
+		}
+		// a placeholder of a scale down is not a request, keep the recorded one
+		if ok && (name == corev1.ResourceCPU && quantity.Equal(ScaledDownCPU) ||
+			name == corev1.ResourceMemory && quantity.Equal(ScaledDownMemory)) {
+			continue
 		}
 		// the whole pair as it is now, a removed request stays removed
 		if ok {

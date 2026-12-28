@@ -213,6 +213,13 @@ func installCriu(ctx context.Context) error {
 	if err := os.MkdirAll(opt, os.ModePerm); err != nil {
 		return err
 	}
+	// left behind by an installer which was killed
+	stale, _ := filepath.Glob(filepath.Join(opt, ".zeropod-staging-*"))
+	for _, dir := range stale {
+		if err := os.RemoveAll(dir); err != nil {
+			return err
+		}
+	}
 	staging, err := os.MkdirTemp(opt, ".zeropod-staging-")
 	if err != nil {
 		return err

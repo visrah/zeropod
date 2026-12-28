@@ -178,7 +178,7 @@ func (s *subscriber) receive(ctx context.Context) error {
 				return true, nil
 			}
 			lastErr = s.onStatus(ctx, status)
-			return lastErr == nil || apierrors.IsNotFound(lastErr) || apierrors.IsInvalid(lastErr), nil
+			return lastErr == nil || apierrors.IsNotFound(lastErr) || apierrors.IsInvalid(lastErr) || apierrors.IsForbidden(lastErr), nil
 		}); err != nil || lastErr != nil {
 			clog.Error("handling status update", "err", lastErr)
 		}

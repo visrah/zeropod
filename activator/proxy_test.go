@@ -36,7 +36,7 @@ func TestProxyHalfClose(t *testing.T) {
 		if err != nil {
 			return
 		}
-		_ = proxy(t.Context(), in, out)
+		_ = Proxy(t.Context(), in, out)
 	}()
 
 	c, err := net.Dial("tcp", front.Addr().String())

@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"io"
 	"net"
 	"sync"
 	"syscall"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/containerd/log"
 	"github.com/containernetworking/plugins/pkg/ns"
+	"github.com/laravel/zeropod/activator"
 )
 
 type forwarder struct {
@@ -129,7 +129,7 @@ func (fwd *forwarder) handleForwardConn(ctx context.Context, conn net.Conn, port
 
 	requestContext, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	if err := proxy(requestContext, conn, backendConn); err != nil {
+	if err := activator.Proxy(requestContext, conn, backendConn); err != nil {
 		log.G(ctx).Errorf("error proxying request: %s", err)
 	}
 }
@@ -183,32 +183,3 @@ func (fwd *forwarder) connect(ctx context.Context, port uint16, addr string) (ne
 	}
 }
 
-// proxy just proxies between conn1 and conn2.
-func proxy(ctx context.Context, conn1, conn2 net.Conn) error {
-	//nolint:errcheck
-	defer conn1.Close()
-	//nolint:errcheck
-	defer conn2.Close()
-
-	errors := make(chan error, 2)
-	done := make(chan struct{}, 2)
-	go cp(done, errors, conn2, conn1)
-	go cp(done, errors, conn1, conn2)
-
-	select {
-	case <-ctx.Done():
-		return nil
-	case <-done:
-		return nil
-	case err := <-errors:
-		return err
-	}
-}
-
-func cp(done chan struct{}, errors chan error, dst io.Writer, src io.Reader) {
-	_, err := io.Copy(dst, src)
-	done <- struct{}{}
-	if err != nil {
-		errors <- err
-	}
-}

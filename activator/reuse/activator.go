@@ -3,6 +3,7 @@ package reuse
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"net/netip"
@@ -313,6 +314,11 @@ func (act *Activator) LastActivity(port uint16) (time.Time, error) {
 	puint32 := uint32(port)
 	var val uint64
 	if err := act.trackerObjs.SocketTracker.Lookup(&puint32, &val); err != nil {
+		// a port the tracker was never set up for, such as one nothing
+		// listened on before a migration, has had no activity
+		if errors.Is(err, ebpf.ErrKeyNotExist) {
+			return time.Time{}, activator.NoActivityRecordedErr{}
+		}
 		return time.Time{}, fmt.Errorf("looking up %d: %w", port, err)
 	}
 

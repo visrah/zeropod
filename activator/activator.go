@@ -379,7 +379,7 @@ func (s *Server) handleConnection(ctx context.Context, netConn net.Conn, port ui
 	requestContext, cancel := proxyContext(ctx, proxyTimeout)
 	defer cancel()
 	defer context.AfterFunc(s.stopCtx, cancel)()
-	if err := proxy(requestContext, conn, backendConn); err != nil {
+	if err := Proxy(requestContext, conn, backendConn); err != nil {
 		log.G(ctx).Errorf("error proxying request: %s", err)
 	}
 
@@ -643,6 +643,11 @@ func (s *Server) LastActivity(port uint16) (time.Time, error) {
 	}
 	var val uint64
 	if err := s.maps.SocketTracker.Lookup(&port, &val); err != nil {
+		// a port the tracker was never set up for, such as one nothing
+		// listened on before a migration, has had no activity
+		if errors.Is(err, ebpf.ErrKeyNotExist) {
+			return time.Time{}, NoActivityRecordedErr{}
+		}
 		return time.Time{}, fmt.Errorf("looking up %d: %w", port, err)
 	}
 
@@ -721,8 +726,8 @@ func (s *Server) enableRedirect(port uint16) error {
 	return nil
 }
 
-// proxy just proxies between conn1 and conn2.
-func proxy(ctx context.Context, conn1, conn2 net.Conn) error {
+// Proxy copies between conn1 and conn2 until both directions have ended.
+func Proxy(ctx context.Context, conn1, conn2 net.Conn) error {
 	//nolint:errcheck
 	defer conn1.Close()
 	//nolint:errcheck
