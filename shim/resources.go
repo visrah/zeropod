@@ -19,5 +19,8 @@ func (c *Container) SetResources(resources []byte) error {
 // EndCPUBoost puts the limits of a boost back, so that it can't overwrite
 // limits which are set afterwards. The caller holds CheckpointRestore.
 func (c *Container) EndCPUBoost() {
+	// the kubelet sets the pod cgroup before it resizes the container, so the
+	// weight in it is already the new one, even if it equals the boosted one
+	c.cpuBoost.keepWeight()
 	c.cpuBoost.finish()
 }

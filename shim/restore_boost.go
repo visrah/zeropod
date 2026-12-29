@@ -114,6 +114,40 @@ func (c cpuLimit) limited(raw string) bool {
 	return err == nil && q > 0
 }
 
+// weight is the CPU weight file of the cgroup, with the value of a request of
+// one CPU: cpu.weight on cgroup v2 and cpu.shares on cgroup v1.
+func (c cpuLimit) weight() (string, int) {
+	if c.v2 {
+		return filepath.Join(c.dir, "cpu.weight"), 39
+	}
+	return filepath.Join(c.dir, "cpu.shares"), 1024
+}
+
+// raiseWeight gives the cgroup at least the weight of one CPU and returns what
+// it had before, or "" if it was not raised.
+func (c cpuLimit) raiseWeight() (string, error) {
+	file, floor := c.weight()
+	b, err := os.ReadFile(file)
+	if err != nil {
+		return "", err
+	}
+	old := strings.TrimSpace(string(b))
+	if n, err := strconv.Atoi(old); err != nil || n >= floor {
+		return "", err
+	}
+	return old, os.WriteFile(file, []byte(strconv.Itoa(floor)), 0)
+}
+
+// resetWeight puts old back, unless someone else has set a weight since.
+func (c cpuLimit) resetWeight(old string) error {
+	file, floor := c.weight()
+	b, err := os.ReadFile(file)
+	if err != nil || strings.TrimSpace(string(b)) != strconv.Itoa(floor) {
+		return err
+	}
+	return os.WriteFile(file, []byte(old), 0)
+}
+
 // setBundleCPUQuota sets linux.resources.cpu.quota in the config.json of the
 // bundle and returns the original file content. The document is edited
 // generically so no field of it is lost.
@@ -152,7 +186,9 @@ func setBundleCPUQuota(bundle string, quota int64) ([]byte, error) {
 // cpuBoost lifts the CPU limit of a container while it is restored and for a
 // short time after. A restore reads the snapshot and rebuilds the process and
 // the application then handles the request that woke it, which is bursty work
-// that a small CPU limit stretches a lot. The limits are put back by finish().
+// that a small CPU limit stretches a lot. The pod also gets the CPU weight of
+// one CPU, as a scaled down pod has the lowest one and on a busy node its
+// restore would wait for everyone else. All is put back by finish().
 type cpuBoost struct {
 	log      *log.Entry
 	limiter  cgroupLimiter
@@ -162,6 +198,8 @@ type cpuBoost struct {
 	pod      cpuLimit
 	podRaw   string
 	podSet   bool
+	// podWeight is the weight of the pod from before, "" if not raised.
+	podWeight string
 
 	mu       sync.Mutex
 	pid      int
@@ -193,6 +231,10 @@ func startCPUBoost(entry *log.Entry, limiter cgroupLimiter, bundle string, quota
 			} else {
 				b.pod, b.podRaw, b.podSet = pod, raw, true
 			}
+		}
+		b.pod = pod
+		if b.podWeight, err = pod.raiseWeight(); err != nil {
+			entry.WithError(err).Warn("unable to raise the CPU weight of the pod cgroup")
 		}
 	}
 	entry.Infof("restore cpu boost on: container quota lifted, pod quota lifted %t", b.podSet)
@@ -242,6 +284,16 @@ func (b *cpuBoost) abort() {
 	b.finish()
 }
 
+// keepWeight leaves the CPU weight of the pod as it is when the boost ends.
+func (b *cpuBoost) keepWeight() {
+	if b == nil {
+		return
+	}
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.podWeight = ""
+}
+
 // finish puts the pod and container limits back. It is safe to call more than
 // once.
 func (b *cpuBoost) finish() {
@@ -262,6 +314,11 @@ func (b *cpuBoost) finish() {
 	if current, err := b.pod.read(); b.podSet && (err != nil || !b.pod.limited(current)) {
 		if err := b.pod.write(b.podRaw); err != nil {
 			b.log.WithError(err).Error("unable to put the pod CPU limit back")
+		}
+	}
+	if b.podWeight != "" {
+		if err := b.pod.resetWeight(b.podWeight); err != nil {
+			b.log.WithError(err).Debug("unable to put the pod CPU weight back")
 		}
 	}
 	if b.pid <= 0 {
