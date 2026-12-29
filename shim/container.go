@@ -744,10 +744,27 @@ func (c *Container) getListeners(ports ...uint16) activator.Listeners {
 
 	lns, err := c.loadListeners(ports...)
 	if err == nil {
-		return lns
+		return c.withMissingPorts(lns, ports...)
 	}
 
 	return emptyListeners(ports...)
+}
+
+// withMissingPorts adds a fallback listener for each port nothing listened on at
+// checkpoint. Without one its traffic is never tracked and the container could
+// scale down while serving on it. The reuseport activator needs the app to
+// listen on every port it was given, so it only gets what is there.
+func (c *Container) withMissingPorts(lns activator.Listeners, ports ...uint16) activator.Listeners {
+	if _, ok := c.activator.(*reuse.Activator); ok {
+		return lns
+	}
+	have := lns.Ports()
+	for _, port := range ports {
+		if !slices.Contains(have, port) {
+			lns = append(lns, emptyListeners(port)...)
+		}
+	}
+	return lns
 }
 
 func emptyListeners(ports ...uint16) activator.Listeners {
