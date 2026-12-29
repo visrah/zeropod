@@ -14,6 +14,7 @@ import (
 	"math/big"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -448,4 +449,38 @@ func TestCriuConfigFor(t *testing.T) {
 	assert.Contains(t, got, "tcp-close\n")
 	assert.Contains(t, got, "compress\ncompress-acceleration 8\ndecompress-threads 0\n")
 	assert.Contains(t, criuConfigFor(true, 0), "compress-acceleration 16\n")
+}
+
+func TestRepairTemplate(t *testing.T) {
+	const table = "[plugins.\"a\"]\n  x = 1\n"
+	for name, tc := range map[string]struct {
+		template string
+		repaired bool
+	}{
+		"left over by an uninstall":  {"version = 3\n" + table, true},
+		"own imports":                {"version = 3\nimports = [\"a.toml\"]\n" + table, true},
+		"go template":                {"{{ template \"base\" . }}\n", false},
+		"comment after the imports":  {"version = 3\nimports = [\"a.toml\"] # keep\n" + table, false},
+		"version only inside tables": {"[plugins.\"a\"]\n  runtime_version = 1\n", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			cfg := filepath.Join(t.TempDir(), "config.toml")
+			require.NoError(t, os.WriteFile(cfg+templateSuffix, []byte(tc.template), 0o644))
+			for range 2 {
+				repairTemplate(runtimeK3S, cfg)
+			}
+			data, err := os.ReadFile(cfg + templateSuffix)
+			require.NoError(t, err)
+			if !tc.repaired {
+				assert.Equal(t, tc.template, string(data))
+				return
+			}
+			assert.Equal(t, 1, strings.Count(string(data), zeropodTomlName), string(data))
+			assert.Contains(t, string(data), table)
+		})
+	}
+
+	cfg := filepath.Join(t.TempDir(), "config.toml")
+	repairTemplate(runtimeK3S, cfg)
+	assert.NoFileExists(t, cfg+templateSuffix, "a missing template is not created")
 }

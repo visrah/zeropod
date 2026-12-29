@@ -15,6 +15,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"reflect"
 	goruntime "runtime"
 	"runtime/debug"
 	"slices"
@@ -394,6 +395,7 @@ func configureContainerdv2(ctx context.Context, runtime containerRuntime, contai
 	}
 
 	if zeropodImportConfigured(conf.Imports) {
+		repairTemplate(runtime, containerdConfig)
 		return updateConfiguredRuntimeV2(ctx, containerdConfig)
 	}
 
@@ -560,6 +562,67 @@ func findImportsLines(lines []string) (start int, end int, found bool) {
 		}
 	}
 	return 0, 0, false
+}
+
+// repairTemplate puts our import back into the config template of k3s and rke2.
+// They generate the config from it on every start, so a config which imports
+// zeropod while its template does not (an uninstall without a restart in
+// between) loses the runtime at the next restart. It only rewrites a template
+// which is plain TOML, and never fails the install: the node works right now.
+func repairTemplate(runtime containerRuntime, containerdConfig string) {
+	if runtime != runtimeRKE2 && runtime != runtimeK3S {
+		return
+	}
+	template := containerdConfig + templateSuffix
+	before, err := os.ReadFile(template)
+	if err != nil || strings.Contains(string(before), zeropodTomlName) {
+		return
+	}
+	// only what the template itself imports, not what those files import
+	own := struct {
+		Imports []string `toml:"imports"`
+	}{}
+	if err := toml.Unmarshal(before, &own); err != nil {
+		log.Printf("%s does not import %s and is not plain TOML, add the import by hand: %s", template, zeropodTomlName, err)
+		return
+	}
+	err = addZeropodConfigImport(template, &config.Config{Imports: own.Imports})
+	if err == nil {
+		var after []byte
+		after, err = os.ReadFile(template)
+		if err == nil {
+			err = sameButImport(before, after)
+		}
+		if err != nil {
+			err = errors.Join(err, os.WriteFile(template, before, 0644))
+		}
+	}
+	if err != nil {
+		log.Printf("unable to add the zeropod import to %s, add it by hand: %s", template, err)
+		return
+	}
+	log.Printf("added the zeropod import back to %s", template)
+}
+
+// sameButImport checks that the rewrite of a template only added our import.
+func sameButImport(before, after []byte) error {
+	var old, rewritten map[string]any
+	if err := toml.Unmarshal(before, &old); err != nil {
+		return err
+	}
+	if err := toml.Unmarshal(after, &rewritten); err != nil {
+		return err
+	}
+	imports, _ := rewritten["imports"].([]any)
+	if !slices.Contains(imports, any(zeropodTomlName)) {
+		return errors.New("the import did not end up at the top level")
+	}
+	delete(old, "imports")
+	delete(rewritten, "imports")
+	if !reflect.DeepEqual(old, rewritten) {
+		return errors.New("rewriting would have changed other settings")
+	}
+	return nil
 }
 
 func zeropodImportConfigured(imports []string) bool {
