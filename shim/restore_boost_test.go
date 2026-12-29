@@ -143,3 +143,25 @@ func TestRestoreBoostSharedPodAndNoLimit(t *testing.T) {
 	assert.Equal(t, "1", readFile(t, file))
 	assert.Nil(t, startCPUBoost(log.L, cgroupLimiter{}, root, 0, cpuLimit{}))
 }
+
+func TestRestoreBoostSharedPodAfterResize(t *testing.T) {
+	root := t.TempDir()
+	pod := filepath.Join(root, "pod")
+	weight, max := filepath.Join(pod, "cpu.weight"), filepath.Join(pod, "cpu.max")
+	writeFile(t, weight, "1")
+	writeFile(t, max, "25000 100000")
+	p := cpuLimit{dir: pod, v2: true}
+
+	_, _, err := p.holdPod(true)
+	require.NoError(t, err)
+	// a resize while the first boost is on
+	writeFile(t, weight, "20")
+	writeFile(t, max, "50000 100000")
+	_, _, err = p.holdPod(true)
+	require.NoError(t, err)
+	require.NoError(t, p.releasePod())
+	assert.Equal(t, "max 100000", readFile(t, max), "the second holder still needs it")
+	require.NoError(t, p.releasePod())
+	assert.Equal(t, "20", readFile(t, weight))
+	assert.Equal(t, "50000 100000", readFile(t, max))
+}

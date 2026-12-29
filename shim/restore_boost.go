@@ -150,39 +150,55 @@ func (c cpuLimit) resetWeight(old string) error {
 	return os.WriteFile(file, []byte(old), 0)
 }
 
-// podBoosts counts the boosts holding up the weight of a pod cgroup, as the
-// containers of a pod share it and can be restored at the same time.
+// podBoosts counts the boosts of each pod cgroup, as the containers of a pod
+// share it and can be restored at the same time.
 var podBoosts = struct {
 	sync.Mutex
 	m map[string]*podBoost
 }{m: map[string]*podBoost{}}
 
 type podBoost struct {
-	n   int
-	old string
+	n int
+	// what to put back, "" if not changed
+	weight, quota string
 }
 
-// holdWeight raises the weight of the cgroup until releaseWeight is called, and
-// tells if there is something to release.
-func (c cpuLimit) holdWeight() (bool, error) {
+// holdPod raises the weight of the pod cgroup and lifts its quota, if asked to,
+// until releasePod is called for each successful call.
+func (c cpuLimit) holdPod(quota bool) (held, lifted bool, _ error) {
 	podBoosts.Lock()
 	defer podBoosts.Unlock()
-	if p := podBoosts.m[c.dir]; p != nil {
-		p.n++
-		// a resize may have lowered it since the first boost raised it
-		_, err := c.raiseWeight()
-		return true, err
+	p := podBoosts.m[c.dir]
+	if p == nil {
+		p = &podBoost{}
 	}
-	old, err := c.raiseWeight()
-	if err != nil || old == "" {
-		return false, err
+	// what is found now replaces what was found before: a resize may have set
+	// a new value since another boost changed it
+	weight, werr := c.raiseWeight()
+	if weight != "" {
+		p.weight = weight
 	}
-	podBoosts.m[c.dir] = &podBoost{n: 1, old: old}
-	return true, nil
+	var qerr error
+	if quota {
+		var raw string
+		if raw, qerr = c.read(); qerr == nil && c.limited(raw) {
+			if qerr = c.write(c.withQuota(raw, -1)); qerr == nil {
+				p.quota = raw
+			}
+		}
+	}
+	if p.weight == "" && p.quota == "" {
+		return false, false, errors.Join(werr, qerr)
+	}
+	p.n++
+	podBoosts.m[c.dir] = p
+	return true, p.quota != "", errors.Join(werr, qerr)
 }
 
-// releaseWeight puts the weight back when the last holder lets go.
-func (c cpuLimit) releaseWeight() error {
+// releasePod puts the pod cgroup back when the last holder lets go. A value
+// which someone else has set since, such as the kubelet resizing the pod, is
+// newer and stays.
+func (c cpuLimit) releasePod() error {
 	podBoosts.Lock()
 	defer podBoosts.Unlock()
 	p := podBoosts.m[c.dir]
@@ -193,7 +209,16 @@ func (c cpuLimit) releaseWeight() error {
 		return nil
 	}
 	delete(podBoosts.m, c.dir)
-	return c.resetWeight(p.old)
+	var werr, qerr error
+	if p.weight != "" {
+		werr = c.resetWeight(p.weight)
+	}
+	if p.quota != "" {
+		if current, err := c.read(); err != nil || !c.limited(current) {
+			qerr = c.write(p.quota)
+		}
+	}
+	return errors.Join(werr, qerr)
 }
 
 // setBundleCPUQuota sets linux.resources.cpu.quota in the config.json of the
@@ -244,9 +269,7 @@ type cpuBoost struct {
 	origConf []byte
 	quota    int64
 	pod      cpuLimit
-	podRaw   string
-	podSet   bool
-	// podHeld tells that this boost holds up the weight of the pod.
+	// podHeld tells that this boost has to release the pod cgroup.
 	podHeld bool
 
 	mu       sync.Mutex
@@ -271,28 +294,19 @@ func startCPUBoost(entry *log.Entry, limiter cgroupLimiter, bundle string, quota
 			b.origConf, b.confDone = orig, false
 		}
 	}
+	var lifted bool
 	if podOf.dir != "" {
 		b.pod = podOf.parent()
-		if b.quota > 0 {
-			raw, err := b.pod.read()
-			if err == nil && b.pod.limited(raw) {
-				if err := b.pod.write(b.pod.withQuota(raw, -1)); err != nil {
-					entry.WithError(err).Warn("unable to lift the CPU limit of the pod cgroup")
-				} else {
-					b.podRaw, b.podSet = raw, true
-				}
-			}
-		}
 		var err error
-		if b.podHeld, err = b.pod.holdWeight(); err != nil {
-			entry.WithError(err).Warn("unable to raise the CPU weight of the pod cgroup")
+		if b.podHeld, lifted, err = b.pod.holdPod(b.quota > 0); err != nil {
+			entry.WithError(err).Warn("unable to boost the pod cgroup")
 		}
 	}
 	if b.quota <= 0 && !b.podHeld {
 		return nil
 	}
-	entry.Infof("restore cpu boost on: container quota lifted %t, pod quota lifted %t, pod weight raised %t",
-		b.quota > 0, b.podSet, b.podHeld)
+	entry.Infof("restore cpu boost on: container quota lifted %t, pod quota lifted %t, pod held %t",
+		b.quota > 0, lifted, b.podHeld)
 	return b
 }
 
@@ -354,16 +368,9 @@ func (b *cpuBoost) finish() {
 	if b.timer != nil {
 		b.timer.Stop()
 	}
-	// a limit which is back already was set by someone else, such as the
-	// kubelet resizing the pod, and is newer than the one from before
-	if current, err := b.pod.read(); b.podSet && (err != nil || !b.pod.limited(current)) {
-		if err := b.pod.write(b.podRaw); err != nil {
-			b.log.WithError(err).Error("unable to put the pod CPU limit back")
-		}
-	}
 	if b.podHeld {
-		if err := b.pod.releaseWeight(); err != nil {
-			b.log.WithError(err).Debug("unable to put the pod CPU weight back")
+		if err := b.pod.releasePod(); err != nil {
+			b.log.WithError(err).Error("unable to put the pod cgroup back")
 		}
 	}
 	if b.pid <= 0 || b.quota <= 0 {
