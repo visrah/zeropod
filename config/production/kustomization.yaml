@@ -14,7 +14,7 @@ components:
 images:
 - name: installer
   newName: docker.io/ravishdussaruth/zeropod-installer
-  newTag: v0.13.0-visrah.6
+  newTag: v0.13.0-visrah.7
 - name: manager
   newName: docker.io/ravishdussaruth/zeropod-manager
   newTag: v0.13.0-visrah.5
