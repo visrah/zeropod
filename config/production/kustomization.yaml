@@ -9,18 +9,20 @@ components:
 - ../migration-manager
 - ../admission-policies
 # - ../tracker-ignore-localhost
+# Public copies: the packages CI publishes to ghcr.io/visrah are private. After a
+# release, copy them over, for example with `crane copy`.
 images:
 - name: installer
-  newName: ghcr.io/visrah/zeropod-installer
+  newName: docker.io/ravishdussaruth/zeropod-installer
   newTag: v0.13.0-visrah.5
 - name: manager
-  newName: ghcr.io/visrah/zeropod-manager
+  newName: docker.io/ravishdussaruth/zeropod-manager
   newTag: v0.13.0-visrah.5
 patches:
 - patch: |-
     - op: add
       path: /spec/template/spec/initContainers/0/args/-
-      value: -criu-image=ghcr.io/visrah/zeropod-criu:v4.2.1-visrah.12
+      value: -criu-image=docker.io/ravishdussaruth/zeropod-criu:v4.2.1-visrah.12
   target:
     kind: DaemonSet
 apiVersion: kustomize.config.k8s.io/v1beta1

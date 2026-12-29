@@ -15,7 +15,7 @@ import (
 // contain our patches.
 func TestCRIUImageTagConsistent(t *testing.T) {
 	want := *criuImage
-	const prefix = "ghcr.io/visrah/zeropod-criu:"
+	const prefix = "docker.io/ravishdussaruth/zeropod-criu:"
 	require.Contains(t, want, prefix, "the installer default must be our own image")
 	tag := want[len(prefix):]
 
