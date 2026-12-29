@@ -114,16 +114,18 @@ func (c cpuLimit) limited(raw string) bool {
 	return err == nil && q > 0
 }
 
-// weight is the CPU weight file of the cgroup, with the value of a request of
-// one CPU: cpu.weight on cgroup v2 and cpu.shares on cgroup v1.
+// weight is the CPU weight file of the cgroup and the value of a boost,
+// cpu.weight on cgroup v2 and cpu.shares on cgroup v1. The value is just under
+// that of a request of one CPU (39 and 1024), so that a resize done during a
+// boost is not mistaken for the boost and put back.
 func (c cpuLimit) weight() (string, int) {
 	if c.v2 {
-		return filepath.Join(c.dir, "cpu.weight"), 39
+		return filepath.Join(c.dir, "cpu.weight"), 38
 	}
-	return filepath.Join(c.dir, "cpu.shares"), 1024
+	return filepath.Join(c.dir, "cpu.shares"), 1023
 }
 
-// raiseWeight gives the cgroup at least the weight of one CPU and returns what
+// raiseWeight gives the cgroup at least the weight of a boost and returns what
 // it had before, or "" if it was not raised.
 func (c cpuLimit) raiseWeight() (string, error) {
 	file, floor := c.weight()
@@ -187,7 +189,7 @@ func setBundleCPUQuota(bundle string, quota int64) ([]byte, error) {
 // short time after. A restore reads the snapshot and rebuilds the process and
 // the application then handles the request that woke it, which is bursty work
 // that a small CPU limit stretches a lot. The pod also gets the CPU weight of
-// one CPU, as a scaled down pod has the lowest one and on a busy node its
+// about one CPU, as a scaled down pod has the lowest one and on a busy node its
 // restore would wait for everyone else. All is put back by finish().
 type cpuBoost struct {
 	log      *log.Entry
@@ -282,16 +284,6 @@ func (b *cpuBoost) abort() {
 	}
 	b.restoreConfig()
 	b.finish()
-}
-
-// keepWeight leaves the CPU weight of the pod as it is when the boost ends.
-func (b *cpuBoost) keepWeight() {
-	if b == nil {
-		return
-	}
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	b.podWeight = ""
 }
 
 // finish puts the pod and container limits back. It is safe to call more than

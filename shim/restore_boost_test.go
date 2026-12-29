@@ -101,10 +101,11 @@ func TestRestoreCPUBoostRestoresConfigOnFailedRestore(t *testing.T) {
 
 func TestRestoreBoostPodWeight(t *testing.T) {
 	for name, tc := range map[string]struct{ file, before, raised, resized, after string }{
-		"put back":              {"cpu.weight", "1", "39", "", "1"},
-		"resized meanwhile":     {"cpu.weight", "1", "39", "2", "2"},
+		"put back":              {"cpu.weight", "1", "38", "", "1"},
+		"resized meanwhile":     {"cpu.weight", "1", "38", "2", "2"},
+		"resized to one CPU":    {"cpu.weight", "1", "38", "39", "39"},
 		"already above":         {"cpu.weight", "79", "79", "", "79"},
-		"cgroup v1 is put back": {"cpu.shares", "2", "1024", "", "2"},
+		"cgroup v1 is put back": {"cpu.shares", "2", "1023", "", "2"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -123,13 +124,4 @@ func TestRestoreBoostPodWeight(t *testing.T) {
 			assert.Equal(t, tc.after, readFile(t, file))
 		})
 	}
-}
-
-func TestRestoreBoostKeepsResizedWeight(t *testing.T) {
-	dir := t.TempDir()
-	writeFile(t, filepath.Join(dir, "cpu.weight"), "39")
-	// a resize to one CPU writes the same value the boost did
-	c := &Container{cpuBoost: &cpuBoost{log: log.L, pod: cpuLimit{dir: dir, v2: true}, podWeight: "1"}}
-	c.EndCPUBoost()
-	assert.Equal(t, "39", readFile(t, filepath.Join(dir, "cpu.weight")))
 }
