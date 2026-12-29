@@ -20,6 +20,9 @@ jobs:
     permissions:
       contents: read
       packages: write
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+      DOCKERHUB_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@v6.0.2
@@ -78,3 +81,13 @@ jobs:
           labels: ${{ steps.meta_manager.outputs.labels }}
           build-args: |
             CRIU_IMAGE=${{ env.REGISTRY }}/${{ env.IMAGE_NAMESPACE }}/${{ env.CRIU_IMAGE_NAME }}:${{ env.CRIU_TAG }}
+
+      # The manifests install from Docker Hub as the ghcr.io packages are
+      # private. Without the secrets the images have to be copied by hand.
+      - name: Copy the images to Docker Hub
+        if: env.DOCKERHUB_TOKEN != ''
+        run: |
+          echo "$DOCKERHUB_TOKEN" | docker login -u "$DOCKERHUB_USERNAME" --password-stdin
+          for image in "$INSTALLER_IMAGE_NAME:$GITHUB_REF_NAME" "$MANAGER_IMAGE_NAME:$GITHUB_REF_NAME" "$CRIU_IMAGE_NAME:$CRIU_TAG"; do
+            docker buildx imagetools create -t "docker.io/$DOCKERHUB_USERNAME/$image" "$REGISTRY/$IMAGE_NAMESPACE/$image"
+          done

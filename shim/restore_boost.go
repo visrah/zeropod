@@ -150,6 +150,52 @@ func (c cpuLimit) resetWeight(old string) error {
 	return os.WriteFile(file, []byte(old), 0)
 }
 
+// podBoosts counts the boosts holding up the weight of a pod cgroup, as the
+// containers of a pod share it and can be restored at the same time.
+var podBoosts = struct {
+	sync.Mutex
+	m map[string]*podBoost
+}{m: map[string]*podBoost{}}
+
+type podBoost struct {
+	n   int
+	old string
+}
+
+// holdWeight raises the weight of the cgroup until releaseWeight is called, and
+// tells if there is something to release.
+func (c cpuLimit) holdWeight() (bool, error) {
+	podBoosts.Lock()
+	defer podBoosts.Unlock()
+	if p := podBoosts.m[c.dir]; p != nil {
+		p.n++
+		// a resize may have lowered it since the first boost raised it
+		_, err := c.raiseWeight()
+		return true, err
+	}
+	old, err := c.raiseWeight()
+	if err != nil || old == "" {
+		return false, err
+	}
+	podBoosts.m[c.dir] = &podBoost{n: 1, old: old}
+	return true, nil
+}
+
+// releaseWeight puts the weight back when the last holder lets go.
+func (c cpuLimit) releaseWeight() error {
+	podBoosts.Lock()
+	defer podBoosts.Unlock()
+	p := podBoosts.m[c.dir]
+	if p == nil {
+		return nil
+	}
+	if p.n--; p.n > 0 {
+		return nil
+	}
+	delete(podBoosts.m, c.dir)
+	return c.resetWeight(p.old)
+}
+
 // setBundleCPUQuota sets linux.resources.cpu.quota in the config.json of the
 // bundle and returns the original file content. The document is edited
 // generically so no field of it is lost.
@@ -200,8 +246,8 @@ type cpuBoost struct {
 	pod      cpuLimit
 	podRaw   string
 	podSet   bool
-	// podWeight is the weight of the pod from before, "" if not raised.
-	podWeight string
+	// podHeld tells that this boost holds up the weight of the pod.
+	podHeld bool
 
 	mu       sync.Mutex
 	pid      int
@@ -211,35 +257,42 @@ type cpuBoost struct {
 }
 
 // startCPUBoost lifts the limits. quota is the CPU quota of the container in
-// the spec, boost is skipped when it has none. podOf is the CPU cgroup the
-// container lived in before, or the zero value if not known.
+// the spec, zero or less if it has none, then only the weight of the pod is
+// raised. podOf is the CPU cgroup the container lived in before, or the zero
+// value if not known. It returns nil if there is nothing to boost.
 func startCPUBoost(entry *log.Entry, limiter cgroupLimiter, bundle string, quota int64, podOf cpuLimit) *cpuBoost {
-	if quota <= 0 {
-		return nil
+	b := &cpuBoost{log: entry, limiter: limiter, bundle: bundle, quota: quota, confDone: true}
+	if quota > 0 {
+		orig, err := setBundleCPUQuota(bundle, -1)
+		if err != nil {
+			entry.WithError(err).Warn("restore cpu boost of the quota skipped, unable to edit config.json")
+			b.quota = 0
+		} else {
+			b.origConf, b.confDone = orig, false
+		}
 	}
-	b := &cpuBoost{log: entry, limiter: limiter, bundle: bundle, quota: quota}
-	orig, err := setBundleCPUQuota(bundle, -1)
-	if err != nil {
-		entry.WithError(err).Warn("restore cpu boost skipped, unable to edit config.json")
-		return nil
-	}
-	b.origConf = orig
 	if podOf.dir != "" {
-		pod := podOf.parent()
-		raw, err := pod.read()
-		if err == nil && pod.limited(raw) {
-			if err := pod.write(pod.withQuota(raw, -1)); err != nil {
-				entry.WithError(err).Warn("unable to lift the CPU limit of the pod cgroup")
-			} else {
-				b.pod, b.podRaw, b.podSet = pod, raw, true
+		b.pod = podOf.parent()
+		if b.quota > 0 {
+			raw, err := b.pod.read()
+			if err == nil && b.pod.limited(raw) {
+				if err := b.pod.write(b.pod.withQuota(raw, -1)); err != nil {
+					entry.WithError(err).Warn("unable to lift the CPU limit of the pod cgroup")
+				} else {
+					b.podRaw, b.podSet = raw, true
+				}
 			}
 		}
-		b.pod = pod
-		if b.podWeight, err = pod.raiseWeight(); err != nil {
+		var err error
+		if b.podHeld, err = b.pod.holdWeight(); err != nil {
 			entry.WithError(err).Warn("unable to raise the CPU weight of the pod cgroup")
 		}
 	}
-	entry.Infof("restore cpu boost on: container quota lifted, pod quota lifted %t", b.podSet)
+	if b.quota <= 0 && !b.podHeld {
+		return nil
+	}
+	entry.Infof("restore cpu boost on: container quota lifted %t, pod quota lifted %t, pod weight raised %t",
+		b.quota > 0, b.podSet, b.podHeld)
 	return b
 }
 
@@ -308,12 +361,12 @@ func (b *cpuBoost) finish() {
 			b.log.WithError(err).Error("unable to put the pod CPU limit back")
 		}
 	}
-	if b.podWeight != "" {
-		if err := b.pod.resetWeight(b.podWeight); err != nil {
+	if b.podHeld {
+		if err := b.pod.releaseWeight(); err != nil {
 			b.log.WithError(err).Debug("unable to put the pod CPU weight back")
 		}
 	}
-	if b.pid <= 0 {
+	if b.pid <= 0 || b.quota <= 0 {
 		return
 	}
 	// runc created the container cgroup from the edited config.json, so it

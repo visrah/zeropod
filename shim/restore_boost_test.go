@@ -125,3 +125,21 @@ func TestRestoreBoostPodWeight(t *testing.T) {
 		})
 	}
 }
+
+func TestRestoreBoostSharedPodAndNoLimit(t *testing.T) {
+	root := t.TempDir()
+	file := filepath.Join(root, "pod", "cpu.weight")
+	writeFile(t, file, "1")
+	ctr := cpuLimit{dir: filepath.Join(root, "pod", "ctr"), v2: true}
+
+	// without a CPU limit the config is left alone, the weight is still raised
+	a := startCPUBoost(log.L, cgroupLimiter{}, root, 0, ctr)
+	require.NotNil(t, a)
+	b := startCPUBoost(log.L, cgroupLimiter{}, root, 0, ctr)
+	require.NotNil(t, b)
+	a.finish()
+	assert.Equal(t, "38", readFile(t, file), "still held by the second container")
+	b.abort()
+	assert.Equal(t, "1", readFile(t, file))
+	assert.Nil(t, startCPUBoost(log.L, cgroupLimiter{}, root, 0, cpuLimit{}))
+}

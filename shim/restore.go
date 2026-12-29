@@ -161,9 +161,11 @@ func (c *Container) restore(ctx context.Context) (_ *runc.Container, _ process.P
 	c.cpuBoost.finish()
 	var boost *cpuBoost
 	if c.cfg.RestoreCPUBoost > 0 && createReq.Checkpoint != "" {
+		var quota int64
 		if r := c.cfg.Spec.Linux; r != nil && r.Resources != nil && r.Resources.CPU != nil && r.Resources.CPU.Quota != nil {
-			boost = startCPUBoost(log.G(ctx), newCgroupLimiter(), c.Bundle, *r.Resources.CPU.Quota, c.cpuCgroup)
+			quota = *r.Resources.CPU.Quota
 		}
+		boost = startCPUBoost(log.G(ctx), newCgroupLimiter(), c.Bundle, quota, c.cpuCgroup)
 	}
 	c.cpuBoost = boost
 	// always put the limits back, also when the restore fails
