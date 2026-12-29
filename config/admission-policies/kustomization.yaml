@@ -4,3 +4,4 @@ resources:
   - migration-updates.yaml
   - node-updates.yaml
   - pod-updates.yaml
+  - resize-placeholders.yaml

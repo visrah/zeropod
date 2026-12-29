@@ -1,0 +1,42 @@
+# 1m CPU and 1Ki memory are what the requests of a scaled down container are set
+# to. A resize to exactly these can not be told apart from that and would be
+# reverted at the next wake, so it is refused instead. A request which already
+# holds the value, as on a scaled down pod, may stay.
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: zeropod-resize-placeholders
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods/resize"]
+  matchConditions:
+    - name: zeropod-pod
+      expression: object.spec.?runtimeClassName.orValue('') == 'zeropod'
+    - name: not-zeropod-node
+      expression: request.userInfo.username != 'system:serviceaccount:zeropod-system:zeropod-node'
+  validations:
+    - expression: >-
+        object.spec.containers.all(c,
+          quantity(c.?resources.?requests[?'cpu'].orValue('0')).compareTo(quantity('1m')) != 0 ||
+          oldObject.spec.containers.exists(o, o.name == c.name &&
+            quantity(o.?resources.?requests[?'cpu'].orValue('0')).compareTo(quantity('1m')) == 0))
+      message: a CPU request of 1m marks a scaled down container, request at least 2m
+    - expression: >-
+        object.spec.containers.all(c,
+          quantity(c.?resources.?requests[?'memory'].orValue('0')).compareTo(quantity('1Ki')) != 0 ||
+          oldObject.spec.containers.exists(o, o.name == c.name &&
+            quantity(o.?resources.?requests[?'memory'].orValue('0')).compareTo(quantity('1Ki')) == 0))
+      message: a memory request of 1Ki marks a scaled down container, request at least 2Ki
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: zeropod-resize-placeholders
+spec:
+  policyName: zeropod-resize-placeholders
+  validationActions: [Deny]
