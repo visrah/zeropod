@@ -43,11 +43,15 @@ const (
 	RestoreCPUBoostAnnotationKey     = "zeropod.ctrox.dev/restore-cpu-boost"
 	QuietPortsAnnotationKey          = "zeropod.ctrox.dev/quiet-ports"
 	AllowIOUringAnnotationKey        = "zeropod.ctrox.dev/allow-io-uring"
-	CRIContainerNameAnnotation       = "io.kubernetes.cri.container-name"
-	CRIContainerTypeAnnotation       = "io.kubernetes.cri.container-type"
-	CRIPodNameAnnotation             = "io.kubernetes.cri.sandbox-name"
-	CRIPodNamespaceAnnotation        = "io.kubernetes.cri.sandbox-namespace"
-	CRIPodUIDAnnotation              = "io.kubernetes.cri.sandbox-uid"
+	// HoldAnnotationKey set to "true" on a running pod stops every further scale
+	// down of its containers, so their processes and memory stay as they are.
+	// Unlike the annotations above it is read while the pod runs.
+	HoldAnnotationKey          = "zeropod.ctrox.dev/hold"
+	CRIContainerNameAnnotation = "io.kubernetes.cri.container-name"
+	CRIContainerTypeAnnotation = "io.kubernetes.cri.container-type"
+	CRIPodNameAnnotation       = "io.kubernetes.cri.sandbox-name"
+	CRIPodNamespaceAnnotation  = "io.kubernetes.cri.sandbox-namespace"
+	CRIPodUIDAnnotation        = "io.kubernetes.cri.sandbox-uid"
 
 	defaultScaleDownDuration = time.Minute
 	defaultProxyTimeout      = time.Second * 5

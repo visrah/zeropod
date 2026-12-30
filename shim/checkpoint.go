@@ -27,6 +27,19 @@ import (
 // it was found to be idle.
 var errActiveDuringScaleDown = errors.New("activity while scaling down")
 
+// errHeld is returned while the pod is held, see [nodev1.HoldPath].
+var errHeld = errors.New("not scaling down, the pod is held")
+
+// held reports whether the pod may not be scaled down. It keeps the pod awake
+// when that can not be told.
+func (c *Container) held() bool {
+	if c.cfg.PodUID == "" {
+		return false
+	}
+	_, err := os.Stat(nodev1.HoldPath(c.cfg.PodUID))
+	return !errors.Is(err, os.ErrNotExist)
+}
+
 func (c *Container) scaleDown(ctx context.Context) error {
 	return c.scaleDownIfIdle(ctx, nil)
 }
@@ -52,6 +65,12 @@ func (c *Container) scaleDownIfIdle(ctx context.Context, seen *time.Time) error 
 	if n := c.inFlightExecs(); n > 0 {
 		log.G(ctx).Infof("not scaling down, %d exec(s) in flight", n)
 		return nil
+	}
+
+	// a nil seen is the start of a migrated container: it has no process whose
+	// memory could be lost, and must end up scaled down.
+	if seen != nil && c.held() {
+		return errHeld
 	}
 
 	if err := c.activator.Reset(); err != nil {

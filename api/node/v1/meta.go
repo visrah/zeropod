@@ -23,6 +23,13 @@ func SetImageBasePath(path string) {
 	imageBasePath = path
 }
 
+// HoldPath is the file which keeps the containers of a pod from being scaled
+// down. The manager writes it from the hold annotation of the pod, the shim
+// looks for it before every scale down.
+func HoldPath(podUID string) string {
+	return filepath.Join(imageBasePath, "holds", podUID)
+}
+
 func ImagePath(id string) string {
 	return filepath.Join(imageBasePath, "i", id)
 }

@@ -262,6 +262,11 @@ func (c *Container) quietCheck() {
 	// a client may connect while this is going to sleep
 	since := time.Unix(0, c.quietSince.Load())
 	if err := c.scaleDownIfIdle(c.context, &since); err != nil {
+		if errors.Is(err, errHeld) {
+			log.G(c.context).Info(err)
+			c.scheduleScaleDownIn(c.cfg.ScaleDownDuration)
+			return
+		}
 		log.G(c.context).Warnf("sleeping again after a quiet wake failed: %s", err)
 		c.promote()
 	}
@@ -340,7 +345,7 @@ func (c *Container) scaleDownCheck() {
 	log.G(c.context).Info("scaling down after scale down duration is up")
 
 	if err := c.scaleDownIfIdle(c.context, &last); err != nil {
-		if errors.Is(err, errActiveDuringScaleDown) {
+		if errors.Is(err, errActiveDuringScaleDown) || errors.Is(err, errHeld) {
 			log.G(c.context).Info(err)
 			c.scaleDownTimer.Reset(c.cfg.ScaleDownDuration)
 			return

@@ -2,11 +2,13 @@ package manager
 
 import (
 	"context"
+	stderrors "errors"
 	"fmt"
 	"log/slog"
 	"net/url"
 	"os"
 	"path"
+	"path/filepath"
 	"time"
 
 	"github.com/go-logr/logr"
@@ -112,6 +114,11 @@ func newPodReconciler(kube client.Client, log *slog.Logger) (*podReconciler, err
 }
 
 func (r *podReconciler) Reconcile(ctx context.Context, request reconcile.Request) (reconcile.Result, error) {
+	// first: nothing else may get in the way of a hold
+	if err := r.syncHold(ctx, request.NamespacedName); err != nil {
+		return reconcile.Result{}, fmt.Errorf("syncing hold: %w", err)
+	}
+
 	requeueAfter, err := r.updateNodeResources(ctx)
 	if err != nil {
 		return reconcile.Result{}, err
@@ -149,6 +156,30 @@ func (r *podReconciler) Reconcile(ctx context.Context, request reconcile.Request
 	}
 
 	return reconcile.Result{RequeueAfter: requeueAfter}, nil
+}
+
+// syncHold writes or removes the file which tells the shim not to scale down a
+// pod, following the pod's hold annotation.
+func (r podReconciler) syncHold(ctx context.Context, name types.NamespacedName) error {
+	pod := &corev1.Pod{}
+	if err := r.kube.Get(ctx, name, pod); err != nil {
+		// ponytail: the empty file of a deleted pod stays, its UID is never used again
+		return client.IgnoreNotFound(err)
+	}
+	if pod.Spec.NodeName != r.nodeName || !isZeropod(pod) || pod.UID == "" {
+		return nil
+	}
+	file := nodev1.HoldPath(string(pod.UID))
+	if pod.Annotations[shimv1.HoldAnnotationKey] != "true" {
+		if err := os.Remove(file); err != nil && !stderrors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		return nil
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+		return err
+	}
+	return os.WriteFile(file, nil, 0o600)
 }
 
 func (r podReconciler) isMigrationSource(pod *corev1.Pod) bool {

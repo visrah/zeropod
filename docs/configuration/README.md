@@ -362,6 +362,20 @@ than the longest background job, since idle detection only sees inbound TCP
 traffic. Wake-up time is the start time of the database itself, so measure it
 with your own data directory.
 
+### Hold
+
+```yaml
+zeropod.ctrox.dev/hold: "true"
+```
+
+Set on a running pod, it stops every further scale down of its containers, also
+after a quiet wake, so their processes and memory stay as they are. Unlike the
+other annotations it takes effect without a restart: the manager writes
+`/var/lib/zeropod/holds/<pod uid>` and the shim looks for it before each scale
+down. Removing the annotation allows scaling down again. It does not wake a
+container which is already scaled down, and containers started by a shim without
+this feature ignore it.
+
 ### Disable Probe Detection
 
 ```yaml
