@@ -22,7 +22,7 @@ patches:
 - patch: |-
     - op: add
       path: /spec/template/spec/initContainers/0/args/-
-      value: -criu-image=docker.io/ravishdussaruth/zeropod-criu:v4.2.1-visrah.13
+      value: -criu-image=docker.io/ravishdussaruth/zeropod-criu:v4.2.1-visrah.12
   target:
     kind: DaemonSet
 apiVersion: kustomize.config.k8s.io/v1beta1
