@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -54,6 +55,9 @@ type Container struct {
 	logFIFOs       []*os.File
 	logFIFOsMu     sync.Mutex
 	scaledDown     atomic.Bool
+	// scalingDown is set from the moment a scale down redirects connections
+	// until it ends, so peek ports don't dial into it and wake the container.
+	scalingDown atomic.Bool
 	// quiet is set while the container is awake only because a quiet port was
 	// connected to. The manager is not told, so the pod is left as it was.
 	quiet atomic.Bool
@@ -79,6 +83,7 @@ type Container struct {
 	cpuBoost       *cpuBoost
 	skipStart      bool
 	netNS          ns.NetNS
+	peekListeners  []net.Listener
 	scaleDownTimer *time.Timer
 	// listened is set once the app has been seen listening on its port.
 	listened         atomic.Bool
@@ -171,6 +176,10 @@ func (c *Container) Register(ctx context.Context, container *runc.Container) err
 	if err := c.initActivator(ctx); err != nil {
 		log.G(ctx).Warnf("activator init failed, disabling scale down: %s", err)
 		c.cfg.ScaleDownDuration = 0
+	}
+	// without peek ports a caller falls back to the real port, so this is not fatal
+	if err := c.startPeekPorts(c.context); err != nil {
+		log.G(ctx).Warnf("peek ports: %s", err)
 	}
 	if c.SkipStart() {
 		if err := c.scaleDown(ctx); err != nil {
@@ -565,6 +574,7 @@ func (c *Container) Stop(ctx context.Context) {
 	status := c.Status()
 	status.Phase = v1.ContainerPhase_STOPPING
 	c.sendEvent(status)
+	c.stopPeekPorts()
 	c.StopActivator(ctx)
 	c.cleanupImage(ctx)
 	c.ReleaseLogFIFOs()

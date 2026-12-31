@@ -42,6 +42,7 @@ const (
 	CPUActivityAnnotationKey         = "zeropod.ctrox.dev/cpu-activity-threshold"
 	RestoreCPUBoostAnnotationKey     = "zeropod.ctrox.dev/restore-cpu-boost"
 	QuietPortsAnnotationKey          = "zeropod.ctrox.dev/quiet-ports"
+	PeekPortsAnnotationKey           = "zeropod.ctrox.dev/peek-ports"
 	AllowIOUringAnnotationKey        = "zeropod.ctrox.dev/allow-io-uring"
 	// HoldAnnotationKey set to "true" on a running pod stops every further scale
 	// down of its containers, so their processes and memory stay as they are.
@@ -95,6 +96,7 @@ var ContainerdAnnotations = []string{
 	CPUActivityAnnotationKey,
 	RestoreCPUBoostAnnotationKey,
 	QuietPortsAnnotationKey,
+	PeekPortsAnnotationKey,
 	AllowIOUringAnnotationKey,
 	"io.containerd.runc.v2.group",
 }
@@ -105,7 +107,11 @@ type AnnotationConfig struct {
 	// QuietPorts are ports of a controller that checks on the container, not of
 	// clients. A connection to one wakes the container for a few seconds without
 	// reporting it as running, and does not count as activity.
-	QuietPorts           []uint16
+	QuietPorts []uint16
+	// PeekPorts maps a peek port to the port it reads from: forwarded while the
+	// container runs, closed while it is scaled down, never counted as activity
+	// and never a reason to wake it.
+	PeekPorts            map[uint16]uint16
 	ScaleDownDuration    time.Duration
 	DisableCheckpointing bool
 	// RestoreCPUBoost lifts the CPU limit of the container while it is
@@ -387,6 +393,11 @@ func NewConfig(ctx context.Context, spec *specs.Spec) (*Config, error) {
 		return nil, fmt.Errorf("%s: %w", QuietPortsAnnotationKey, err)
 	}
 
+	peekPorts, err := parsePeekPorts(spec.Annotations[PeekPortsAnnotationKey], containerPorts)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", PeekPortsAnnotationKey, err)
+	}
+
 	cfg := &Config{
 		TrackerIgnoreLocalhost:   DefaultTrackerIgnoreLocalhost,
 		CapacityRequest:          DefaultCapacityRequest,
@@ -408,6 +419,7 @@ func NewConfig(ctx context.Context, spec *specs.Spec) (*Config, error) {
 	cfg.AnnotationConfig = AnnotationConfig{
 		Ports:                 containerPorts,
 		QuietPorts:            quietPorts,
+		PeekPorts:             peekPorts,
 		ScaleDownDuration:     dur,
 		DisableCheckpointing:  disableCheckpointing,
 		AllowIOUring:          allowIOUring,
@@ -560,6 +572,30 @@ func parsePortList(v string) ([]uint16, error) {
 			return nil, fmt.Errorf("invalid port %q: %w", part, err)
 		}
 		ports = append(ports, uint16(port))
+	}
+	return ports, nil
+}
+
+// parsePeekPorts parses "peek=target[,peek=target]". A peek port must not be one of the
+// container's own ports, or its traffic would be tracked and redirected.
+func parsePeekPorts(v string, containerPorts []uint16) (map[uint16]uint16, error) {
+	if v == "" {
+		return nil, nil
+	}
+	ports := map[uint16]uint16{}
+	for part := range strings.SplitSeq(v, ",") {
+		from, to, ok := strings.Cut(part, "=")
+		if !ok {
+			return nil, fmt.Errorf("want peek=target, got %q", part)
+		}
+		pair, err := parsePortList(from + "," + to)
+		if err != nil {
+			return nil, err
+		}
+		if pair[0] == 0 || pair[1] == 0 || pair[0] == pair[1] || slices.Contains(containerPorts, pair[0]) {
+			return nil, fmt.Errorf("peek port %q must be a free port other than its target", part)
+		}
+		ports[pair[0]] = pair[1]
 	}
 	return ports, nil
 }

@@ -5,3 +5,4 @@ containerd-shim-zeropod-v2
 /installer
 /manager
 /shim
+!/shim/

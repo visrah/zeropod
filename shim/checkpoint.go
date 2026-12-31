@@ -73,6 +73,8 @@ func (c *Container) scaleDownIfIdle(ctx context.Context, seen *time.Time) error 
 		return errHeld
 	}
 
+	c.scalingDown.Store(true)
+	defer c.scalingDown.Store(false)
 	if err := c.activator.Reset(); err != nil {
 		return err
 	}
